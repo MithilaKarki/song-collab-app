@@ -1,0 +1,202 @@
+import uuid
+from datetime import timedelta
+from django.conf import settings
+from django.contrib.auth.models import AbstractBaseUser, BaseUserManager, PermissionsMixin
+from django.core.validators import MaxValueValidator, MinValueValidator
+from django.db import models
+from django.utils import timezone
+
+
+class UserManager(BaseUserManager):
+    def create_user(self, email, full_name="", **extra_fields):
+        if not email:
+            raise ValueError("Users must have an email address")
+        email = self.normalize_email(email).lower()
+        user = self.model(email=email, full_name=full_name, **extra_fields)
+        user.set_unusable_password()  # Passwordless by design
+        user.save(using=self._db)
+        return user
+
+    def create_superuser(self, email, full_name="Admin", **extra_fields):
+        extra_fields.setdefault("is_staff", True)
+        extra_fields.setdefault("is_superuser", True)
+        return self.create_user(email, full_name, **extra_fields)
+
+
+class User(AbstractBaseUser, PermissionsMixin):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    email = models.EmailField(unique=True, db_index=True)
+    full_name = models.CharField(max_length=255, blank=True)
+    avatar_url = models.URLField(blank=True)
+    google_sub = models.CharField(max_length=255, unique=True, null=True, blank=True)
+    is_active = models.BooleanField(default=True)
+    is_staff = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    objects = UserManager()
+
+    USERNAME_FIELD = "email"
+    REQUIRED_FIELDS = ["full_name"]
+
+    def __str__(self):
+        return self.email
+
+
+class Song(models.Model):
+    class TimeSignature(models.TextChoices):
+        FOUR_FOUR = "4/4", "4/4"
+        THREE_FOUR = "3/4", "3/4"
+        SIX_EIGHT = "6/8", "6/8"
+        TWO_FOUR = "2/4", "2/4"
+        FIVE_FOUR = "5/4", "5/4"
+        SEVEN_EIGHT = "7/8", "7/8"
+        TWELVE_EIGHT = "12/8", "12/8"
+
+    class MusicalKey(models.TextChoices):
+        UNSPECIFIED = "UNSPECIFIED", "Unspecified / None"
+        C_MAJOR = "C Major", "C Major"
+        A_MINOR = "A Minor", "A Minor"
+        G_MAJOR = "G Major", "G Major"
+        E_MINOR = "E Minor", "E Minor"
+        D_MAJOR = "D Major", "D Major"
+        B_MINOR = "B Minor", "B Minor"
+        A_MAJOR = "A Major", "A Major"
+        F_SHARP_MINOR = "F# Minor", "F# Minor"
+        E_MAJOR = "E Major", "E Major"
+        C_SHARP_MINOR = "C# Minor", "C# Minor"
+        B_MAJOR = "B Major", "B Major"
+        G_SHARP_MINOR = "G# Minor", "G# Minor"
+        F_SHARP_MAJOR = "F# Major", "F# Major"
+        D_SHARP_MINOR = "D# Minor", "D# Minor"
+        F_MAJOR = "F Major", "F Major"
+        D_MINOR = "D Minor", "D Minor"
+        BB_MAJOR = "Bb Major", "Bb Major"
+        G_MINOR = "G Minor", "G Minor"
+        EB_MAJOR = "Eb Major", "Eb Major"
+        C_MINOR = "C Minor", "C Minor"
+        AB_MAJOR = "Ab Major", "Ab Major"
+        F_MINOR = "F Minor", "F Minor"
+        DB_MAJOR = "Db Major", "Db Major"
+        BB_MINOR = "Bb Minor", "Bb Minor"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="owned_songs",
+    )
+    title = models.CharField(max_length=150)
+    tempo = models.PositiveSmallIntegerField(
+        default=120,
+        validators=[
+            MinValueValidator(settings.SONGSYNC_CONFIG["BPM_MIN"]),
+            MaxValueValidator(settings.SONGSYNC_CONFIG["BPM_MAX"]),
+        ],
+    )
+    time_signature = models.CharField(
+        max_length=10,
+        choices=TimeSignature.choices,
+        default=TimeSignature.FOUR_FOUR,
+    )
+    musical_key = models.CharField(
+        max_length=20,
+        choices=MusicalKey.choices,
+        default=MusicalKey.UNSPECIFIED,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return self.title
+
+
+class SongMembership(models.Model):
+    class Role(models.TextChoices):
+        OWNER = "OWNER", "Owner"
+        COLLABORATOR = "COLLABORATOR", "Collaborator"
+        LISTENER = "LISTENER", "Listener"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    song = models.ForeignKey(Song, on_delete=models.CASCADE, related_name="memberships")
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="song_memberships",
+    )
+    role = models.CharField(max_length=20, choices=Role.choices)
+    joined_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["song", "user"], name="unique_song_member")
+        ]
+
+    def __str__(self):
+        return f"{self.user.email} - {self.song.title} ({self.role})"
+
+
+class Part(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    song = models.ForeignKey(Song, on_delete=models.CASCADE, related_name="parts")
+    name = models.CharField(max_length=100)
+    position = models.PositiveSmallIntegerField(default=0)
+    assigned_to = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="assigned_parts",
+    )
+    deleted_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["position", "created_at"]
+
+    def __str__(self):
+        return f"{self.song.title} - {self.name}"
+
+
+def default_invite_expiry():
+    days = settings.SONGSYNC_CONFIG["INVITE_EXPIRY_DAYS"]
+    return timezone.now() + timedelta(days=days)
+
+
+class Invitation(models.Model):
+    class InviteRole(models.TextChoices):
+        COLLABORATOR = "COLLABORATOR", "Collaborator"
+        LISTENER = "LISTENER", "Listener"
+
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "Pending"
+        ACCEPTED = "ACCEPTED", "Accepted"
+        REVOKED = "REVOKED", "Revoked"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    song = models.ForeignKey(Song, on_delete=models.CASCADE, related_name="invitations")
+    invited_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="sent_invitations",
+    )
+    email = models.EmailField()
+    role = models.CharField(
+        max_length=20,
+        choices=InviteRole.choices,
+        default=InviteRole.COLLABORATOR,
+    )
+    token = models.UUIDField(default=uuid.uuid4, unique=True, db_index=True, editable=False)
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.PENDING,
+    )
+    expires_at = models.DateTimeField(default=default_invite_expiry)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    @property
+    def is_expired(self):
+        return timezone.now() >= self.expires_at
+
+    def __str__(self):
+        return f"Invite {self.email} -> {self.song.title} ({self.status})"
