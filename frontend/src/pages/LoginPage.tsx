@@ -1,148 +1,214 @@
-import React, { useState } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { ApiError } from '../lib/api';
 
 export function LoginPage() {
-  const { devLogin } = useAuth();
+  const { user, login, googleLogin } = useAuth();
   const navigate = useNavigate();
-  const location = useLocation();
-  const redirectTo = (location.state as { from?: string })?.from || '/dashboard';
+  const [searchParams] = useSearchParams();
+  const nextPath = searchParams.get('next') || '/dashboard';
 
-  const [email, setEmail] = useState('owner@songsync.local');
-  const [fullName, setFullName] = useState('Maya (Owner)');
+  const [email, setEmail] = useState('');
+  const [displayName, setDisplayName] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
+  const clientId = import.meta.env.VITE_GOOGLE_CLIENT_ID || '';
+
+  useEffect(() => {
+    if (user) {
+      navigate(nextPath, { replace: true });
+    }
+  }, [user, navigate, nextPath]);
+
+  useEffect(() => {
+    const hash = window.location.hash.startsWith('#')
+      ? window.location.hash.slice(1)
+      : '';
+    if (!hash) return;
+
+    const params = new URLSearchParams(hash);
+    const idToken = params.get('id_token');
+    const oauthError = params.get('error');
+    const returnedState = params.get('state');
+
+    if (oauthError) {
+      setError(`Google sign-in error: ${oauthError}`);
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      return;
+    }
+
+    if (idToken) {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      setSubmitting(true);
+      setError('');
+      googleLogin(idToken)
+        .then(() => {
+          const target = returnedState && returnedState.startsWith('/') ? returnedState : '/dashboard';
+          navigate(target, { replace: true });
+        })
+        .catch((err: unknown) => {
+          setError(err instanceof Error ? err.message : 'Google sign-in failed');
+        })
+        .finally(() => {
+          setSubmitting(false);
+        });
+    }
+  }, [googleLogin, navigate]);
+
+  function handleGoogleRedirect() {
+    if (!clientId) {
+      setError('VITE_GOOGLE_CLIENT_ID is missing in frontend/.env');
+      return;
+    }
+    const redirectUri = `${window.location.origin}/login`;
+    const nonce = Math.random().toString(36).substring(2) + Date.now().toString(36);
+    const authUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+    authUrl.searchParams.set('client_id', clientId);
+    authUrl.searchParams.set('redirect_uri', redirectUri);
+    authUrl.searchParams.set('response_type', 'id_token');
+    authUrl.searchParams.set('scope', 'openid email profile');
+    authUrl.searchParams.set('nonce', nonce);
+    authUrl.searchParams.set('state', nextPath);
+    authUrl.searchParams.set('prompt', 'select_account');
+
+    window.location.href = authUrl.toString();
+  }
+
+  async function handleDevLogin(targetEmail: string, targetName: string) {
     setError('');
     setSubmitting(true);
     try {
-      await devLogin(email, fullName);
-      navigate(redirectTo, { replace: true });
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Login failed.');
+      await login(targetEmail, targetName);
+      navigate(nextPath, { replace: true });
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Sign-in failed');
     } finally {
       setSubmitting(false);
     }
   }
 
-  function fillPreset(presetEmail: string, presetName: string) {
-    setEmail(presetEmail);
-    setFullName(presetName);
-  }
-
   return (
     <div className="min-h-screen flex items-center justify-center px-4">
       <div
-        className="w-full max-w-md rounded-xl border p-8 shadow-sm"
+        className="w-full max-w-md rounded-2xl border p-8 shadow-2xl space-y-6"
         style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
       >
-        <div className="flex flex-col items-center justify-center mb-3">
+        <div className="text-center space-y-2">
           <img
             src="/logo.png"
             alt="SongSync"
-            className="w-24 h-24 rounded-2xl object-cover shadow-sm mb-2"
+            className="w-20 h-20 rounded-2xl mx-auto object-cover border"
+            style={{ borderColor: 'var(--border-subtle)' }}
           />
-        </div>
-
-        <p className="text-center text-sm mb-6" style={{ color: 'var(--text-secondary)' }}>
-          Collaborate on multi-track songs from anywhere.
-        </p>
-
-        {/* Google OAuth Button (Disabled until Sprint 5 Google Client ID is added) */}
-        <button
-          type="button"
-          disabled
-          title="Google OAuth will be activated when client credentials are configured"
-          className="w-full py-2.5 px-4 rounded-lg border text-sm font-medium opacity-50 cursor-not-allowed mb-6"
-          style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
-        >
-          Continue with Google (Awaiting OAuth Keys)
-        </button>
-
-        <div className="relative mb-6">
-          <div className="absolute inset-0 flex items-center">
-            <div className="w-full border-t" style={{ borderColor: 'var(--border-subtle)' }} />
-          </div>
-          <div className="relative flex justify-center text-xs uppercase">
-            <span
-              className="px-2"
-              style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--text-secondary)' }}
-            >
-              Local Dev Sign-In
-            </span>
-          </div>
-        </div>
-
-        {/* Quick-fill Test Accounts */}
-        <div className="flex gap-2 mb-4">
-          <button
-            type="button"
-            onClick={() => fillPreset('owner@songsync.local', 'Maya (Owner)')}
-            className="flex-1 text-xs py-1.5 px-2 rounded border cursor-pointer hover:opacity-80"
-            style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
-          >
-            Owner Preset
-          </button>
-          <button
-            type="button"
-            onClick={() => fillPreset('alex@songsync.local', 'Alex (Guitar)')}
-            className="flex-1 text-xs py-1.5 px-2 rounded border cursor-pointer hover:opacity-80"
-            style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
-          >
-            Collaborator 1
-          </button>
-          <button
-            type="button"
-            onClick={() => fillPreset('sam@songsync.local', 'Sam (Drums)')}
-            className="flex-1 text-xs py-1.5 px-2 rounded border cursor-pointer hover:opacity-80"
-            style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
-          >
-            Collaborator 2
-          </button>
+          <h1 className="text-2xl font-bold tracking-tight" style={{ color: 'var(--accent-primary)' }}>
+            SongSync
+          </h1>
+          <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+            Collaborative multi-track studio for musicians &amp; producers
+          </p>
         </div>
 
         {error && (
-          <div className="mb-4 p-3 rounded-lg text-sm bg-red-50 text-red-700 border border-red-200">
+          <div className="p-3 rounded-lg text-sm bg-red-950/60 text-red-300 border border-red-800">
             {error}
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
-            <label className="block text-sm font-medium mb-1">Email Address</label>
-            <input
-              type="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg border text-sm"
-              style={{ borderColor: 'var(--border-subtle)' }}
-            />
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium mb-1">Display Name</label>
-            <input
-              type="text"
-              value={fullName}
-              onChange={(e) => setFullName(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg border text-sm"
-              style={{ borderColor: 'var(--border-subtle)' }}
-            />
-          </div>
-
+        <div className="space-y-2">
           <button
-            type="submit"
-            disabled={submitting}
-            className="w-full py-2.5 px-4 rounded-lg text-sm font-semibold cursor-pointer hover:opacity-95 disabled:opacity-50"
-            style={{ backgroundColor: 'var(--accent-primary)', color: 'var(--accent-text)' }}
+            type="button"
+            disabled={submitting || !clientId}
+            onClick={handleGoogleRedirect}
+            className="w-full py-3 px-4 rounded-xl bg-white text-gray-900 font-semibold text-sm flex items-center justify-center gap-3 shadow hover:bg-gray-100 transition cursor-pointer disabled:opacity-50"
           >
-            {submitting ? 'Signing in...' : 'Sign In to Workspace'}
+            <svg className="w-5 h-5" viewBox="0 0 24 24">
+              <path
+                fill="#4285F4"
+                d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+              />
+              <path
+                fill="#34A853"
+                d="M12 24c3.3 0 6.08-1.09 8.11-2.96l-3.88-3.05c-1.1.74-2.51 1.18-4.23 1.18-3.26 0-6.02-2.2-7-5.16H1.01v3.14C3.05 21.2 7.24 24 12 24Z"
+              />
+              <path
+                fill="#FBBC05"
+                d="M5 14.01c-.25-.74-.39-1.54-.39-2.36 0-.82.14-1.62.39-2.36V6.15H1.01C.37 7.43 0 8.87 0 10.39s.37 2.96 1.01 4.24l3.99-3.14Z"
+              />
+              <path
+                fill="#EA4335"
+                d="M12 4.75c1.79 0 3.41.62 4.68 1.82l3.5-3.5C18.07 1.19 15.3 0 12 0 7.24 0 3.05 2.8 1.01 6.85l3.99 3.14c.98-2.96 3.74-5.24 7-5.24Z"
+              />
+            </svg>
+            {submitting ? 'Signing in with Google…' : 'Continue with Google'}
           </button>
-        </form>
+          {!clientId && (
+            <p className="text-xs text-center text-amber-400">
+              Set VITE_GOOGLE_CLIENT_ID in frontend/.env to enable Google Sign-In.
+            </p>
+          )}
+        </div>
+
+        <details className="pt-4 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+          <summary className="text-xs cursor-pointer select-none" style={{ color: 'var(--text-secondary)' }}>
+            Local Dev Quick-Login Presets
+          </summary>
+          <div className="mt-3 space-y-3">
+            <div className="grid grid-cols-3 gap-2">
+              {[
+                { label: 'Owner', email: 'owner@songsync.local', name: 'Alex (Owner)' },
+                { label: 'Collab 1', email: 'bass@songsync.local', name: 'Sam (Bass)' },
+                { label: 'Collab 2', email: 'drums@songsync.local', name: 'Jordan (Drums)' },
+              ].map((preset) => (
+                <button
+                  key={preset.email}
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => handleDevLogin(preset.email, preset.name)}
+                  className="px-2.5 py-2 rounded-lg border text-xs font-medium hover:opacity-90 cursor-pointer"
+                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (email.trim()) handleDevLogin(email.trim(), displayName.trim());
+              }}
+              className="space-y-2"
+            >
+              <input
+                id="dev-email"
+                name="email"
+                type="email"
+                required
+                placeholder="Custom test email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border text-xs"
+              />
+              <input
+                id="dev-display-name"
+                name="display_name"
+                type="text"
+                placeholder="Display name"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border text-xs"
+              />
+              <button
+                type="submit"
+                disabled={submitting}
+                className="w-full py-2 rounded-lg text-xs font-semibold cursor-pointer"
+                style={{ backgroundColor: 'var(--accent-primary)', color: 'var(--accent-text)' }}
+              >
+                Dev Sign In
+              </button>
+            </form>
+          </div>
+        </details>
       </div>
     </div>
   );

@@ -140,6 +140,7 @@ class Part(models.Model):
     song = models.ForeignKey(Song, on_delete=models.CASCADE, related_name="parts")
     name = models.CharField(max_length=100)
     position = models.PositiveSmallIntegerField(default=0)
+    brief = models.TextField(blank=True, default='')
     assigned_to = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -200,3 +201,62 @@ class Invitation(models.Model):
 
     def __str__(self):
         return f"Invite {self.email} -> {self.song.title} ({self.status})"
+
+
+class Take(models.Model):
+    class Status(models.TextChoices):
+        PROCESSING = 'PROCESSING', 'Processing'
+        RECORDED = 'RECORDED', 'Recorded'
+        PROCESSING_FAILED = 'PROCESSING_FAILED', 'Processing Failed'
+        PROPOSED = 'PROPOSED', 'Proposed'
+        ACCEPTED = 'ACCEPTED', 'Accepted'
+        REJECTED = 'REJECTED', 'Rejected'
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    song = models.ForeignKey(Song, on_delete=models.CASCADE, related_name='takes')
+    part = models.ForeignKey(Part, on_delete=models.CASCADE, related_name='takes')
+    author = models.ForeignKey(User, on_delete=models.CASCADE, related_name='takes')
+
+    status = models.CharField(
+        max_length=24,
+        choices=Status.choices,
+        default=Status.PROCESSING,
+    )
+    start_bar = models.PositiveIntegerField(default=1)
+    duration_seconds = models.FloatField(default=0.0)
+    file_size_bytes = models.BigIntegerField(default=0)
+
+    raw_s3_key = models.CharField(max_length=512, blank=True, default='')
+    processed_s3_key = models.CharField(max_length=512, blank=True, default='')
+    waveform_peaks = models.JSONField(default=list, blank=True)
+
+    proposal_note = models.TextField(blank=True, default='')
+    rejection_reason = models.TextField(blank=True, default='')
+    failure_reason = models.TextField(blank=True, default='')
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['created_at']
+
+    def __str__(self):
+        return f"{self.part.name} take by {self.author.email} ({self.status})"
+
+
+class SongVersion(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    song = models.ForeignKey(Song, on_delete=models.CASCADE, related_name='versions')
+    version_number = models.PositiveIntegerField()
+    created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name='created_versions')
+    accepted_take = models.ForeignKey(Take, on_delete=models.SET_NULL, null=True, blank=True, related_name='versions_created')
+    # Maps str(part.id) -> str(take.id) for every part filled at this snapshot
+    part_takes = models.JSONField(default=dict)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-version_number']
+        unique_together = ('song', 'version_number')
+
+    def __str__(self):
+        return f"{self.song.title} v{self.version_number}"

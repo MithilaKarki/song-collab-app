@@ -2,11 +2,10 @@ services:
   db:
     image: postgres:16-alpine
     container_name: songsync-db
-    restart: unless-stopped
     environment:
-      POSTGRES_DB: ${POSTGRES_DB}
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-songsync}
+      POSTGRES_USER: ${POSTGRES_USER:-songsync}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-songsync}
     ports:
       - "5432:5432"
     volumes:
@@ -14,17 +13,29 @@ services:
 
   redis:
     image: redis:7-alpine
-
     ports:
       - "6379:6379"
 
   mailpit:
     image: axllent/mailpit:latest
     container_name: songsync-mailpit
-    restart: unless-stopped
     ports:
       - "1025:1025"
       - "8025:8025"
+
+  minio:
+    image: chainguard/minio:latest
+    container_name: songsync-minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${AWS_ACCESS_KEY_ID:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${AWS_SECRET_ACCESS_KEY:-minioadmin}
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+
 
 volumes:
   postgres_data:

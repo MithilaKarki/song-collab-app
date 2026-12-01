@@ -1,3 +1,6 @@
+from google.oauth2 import id_token
+from google.auth.transport import requests as google_requests
+from rest_framework.decorators import api_view, permission_classes
 from django.conf import settings
 from django.contrib.auth import login, logout
 from django.db import transaction
@@ -79,6 +82,60 @@ class DevLoginView(APIView):
         login(request, user, backend="django.contrib.auth.backends.ModelBackend")
         get_token(request)
         return Response({"user": UserSerializer(user).data})
+
+@api_view(['POST'])
+@permission_classes([AllowAny])
+def google_login(request):
+    credential = (request.data.get('credential') or '').strip()
+    if not credential:
+        return Response({'detail': 'Google credential token is required.'}, status=status.HTTP_400_BAD_REQUEST)
+
+    client_id = settings.GOOGLE_CLIENT_ID
+    if not client_id:
+        return Response({'detail': 'GOOGLE_CLIENT_ID is not configured on the server.'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+    try:
+        idinfo = id_token.verify_oauth2_token(
+            credential,
+            google_requests.Request(),
+            client_id,
+        )
+    except ValueError:
+        return Response({'detail': 'Invalid or expired Google token.'}, status=status.HTTP_401_UNAUTHORIZED)
+
+    email = (idinfo.get('email') or '').strip().lower()
+    if not email or not idinfo.get('email_verified'):
+        return Response({'detail': 'Google account email is not verified.'}, status=status.HTTP_400_BAD_REQUEST)
+
+    name = (idinfo.get('name') or email.split('@')[0]).strip()
+    picture = (idinfo.get('picture') or '').strip()
+    sub = (idinfo.get('sub') or '').strip() or None
+
+    user, created = User.objects.get_or_create(
+        email=email,
+        defaults={
+            'full_name': name,
+            'avatar_url': picture,
+            'google_sub': sub,
+        },
+    )
+    if not created:
+        updated_fields = []
+        if name and not user.full_name:
+            user.full_name = name
+            updated_fields.append('full_name')
+        if picture and user.avatar_url != picture:
+            user.avatar_url = picture
+            updated_fields.append('avatar_url')
+        if sub and not user.google_sub:
+            user.google_sub = sub
+            updated_fields.append('google_sub')
+        if updated_fields:
+            user.save(update_fields=updated_fields)
+
+    login(request, user, backend='django.contrib.auth.backends.ModelBackend')
+    return Response(UserSerializer(user).data)
+
 
 
 class LogoutView(APIView):

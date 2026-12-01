@@ -6,7 +6,8 @@ interface AuthContextValue {
   user: User | null;
   config: AppConfig | null;
   loading: boolean;
-  devLogin: (email: string, fullName?: string) => Promise<void>;
+  login: (email: string, displayName?: string) => Promise<void>;
+  googleLogin: (credential: string) => Promise<void>;
   logout: () => Promise<void>;
 }
 
@@ -38,12 +39,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     bootstrap();
   }, []);
 
-  async function devLogin(email: string, fullName?: string) {
-    const res = await apiFetch<{ user: User }>('/auth/dev-login/', {
+  async function login(email: string, displayName?: string) {
+    const res = await apiFetch<{ user?: User } & User>('/auth/dev-login/', {
       method: 'POST',
-      body: JSON.stringify({ email, full_name: fullName || '' }),
+      body: JSON.stringify({ email, display_name: displayName || '' }),
     });
-    setUser(res.user);
+    setUser(res.user ?? res);
+  }
+
+  async function googleLogin(credential: string) {
+    const res = await apiFetch<{ user?: User } & User>('/auth/google/', {
+      method: 'POST',
+      body: JSON.stringify({ credential }),
+    });
+    setUser(res.user ?? res);
   }
 
   async function logout() {
@@ -52,7 +61,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <AuthContext.Provider value={{ user, config, loading, devLogin, logout }}>
+    <AuthContext.Provider value={{ user, config, loading, login, googleLogin, logout }}>
       {children}
     </AuthContext.Provider>
   );

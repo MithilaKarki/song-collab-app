@@ -31,6 +31,8 @@ INSTALLED_APPS = [
     "core",
 ]
 
+GOOGLE_CLIENT_ID = os.getenv('GOOGLE_CLIENT_ID', '')
+
 MIDDLEWARE = [
     "corsheaders.middleware.CorsMiddleware",
     "django.middleware.security.SecurityMiddleware",
@@ -116,3 +118,12 @@ SONGSYNC_CONFIG = {
     "TEST_RECORDING_MAX_SECONDS": env.int("TEST_RECORDING_MAX_SECONDS", default=30),
 }
 
+# MinIO / S3 Audio Storage
+AWS_S3_ENDPOINT_URL = os.getenv('AWS_S3_ENDPOINT_URL', 'http://localhost:9000')
+AWS_S3_PUBLIC_URL = os.getenv('AWS_S3_PUBLIC_URL', 'http://localhost:9000')
+AWS_ACCESS_KEY_ID = os.getenv('AWS_ACCESS_KEY_ID', 'minioadmin')
+AWS_SECRET_ACCESS_KEY = os.getenv('AWS_SECRET_ACCESS_KEY', 'minioadmin')
+AWS_STORAGE_BUCKET_NAME = os.getenv('AWS_STORAGE_BUCKET_NAME', 'songsync-audio')
+
+MAX_TAKE_BYTES = 100 * 1024 * 1024  # 100 MB limit per client spec
+MAX_TAKE_SECONDS = 600              # 10 minutes limit per client spec

@@ -28,7 +28,9 @@ export function AudioTestPage() {
         const all = await navigator.mediaDevices.enumerateDevices();
         const inputs = all.filter((d) => d.kind === 'audioinput');
         setDevices(inputs);
-        if (inputs.length > 0) setSelectedDeviceId(inputs.deviceId);
+        if (inputs.length > 0 && inputs.deviceId) {
+          setSelectedDeviceId(inputs.deviceId);
+        }
       } catch {
         setError('Microphone permission is required to run the browser audio check.');
       }
@@ -46,7 +48,7 @@ export function AudioTestPage() {
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => t.stop());
     }
-    if (audioCtxRef.current) {
+    if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
       audioCtxRef.current.close().catch(() => {});
     }
     setRecording(false);
@@ -59,31 +61,48 @@ export function AudioTestPage() {
     setSeconds(0);
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: selectedDeviceId ? { deviceId: { exact: selectedDeviceId } } : true,
-      });
+      const audioConstraints: MediaTrackConstraints = {
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+      };
+      if (selectedDeviceId) {
+        audioConstraints.deviceId = { ideal: selectedDeviceId };
+      }
+
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
       streamRef.current = stream;
 
-      // Live volume meter via Web Audio API
       const audioCtx = new AudioContext();
+      await audioCtx.resume();
       audioCtxRef.current = audioCtx;
+
       const source = audioCtx.createMediaStreamSource(stream);
       const analyser = audioCtx.createAnalyser();
-      analyser.fftSize = 256;
+      analyser.fftSize = 512;
       source.connect(analyser);
-      const dataArray = new Uint8Array(analyser.frequencyBinCount);
+      const timeData = new Uint8Array(analyser.fftSize);
 
       const updateMeter = () => {
-        analyser.getByteFrequencyData(dataArray);
-        const avg = dataArray.reduce((sum, v) => sum + v, 0) / dataArray.length;
-        setLevel(Math.min(100, Math.round((avg / 128) * 100)));
+        analyser.getByteTimeDomainData(timeData);
+        let sumSquares = 0;
+        for (let i = 0; i < timeData.length; i++) {
+          const normalized = (timeData[i] - 128) / 128;
+          sumSquares += normalized * normalized;
+        }
+        const rms = Math.sqrt(sumSquares / timeData.length);
+        setLevel(Math.min(100, Math.round(rms * 350)));
         rafRef.current = requestAnimationFrame(updateMeter);
       };
       updateMeter();
 
-      // Local MediaRecorder
       const chunks: BlobPart[] = [];
-      const recorder = new MediaRecorder(stream);
+      const preferredMime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find(
+        (type) => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(type)
+      );
+      const recorder = preferredMime
+        ? new MediaRecorder(stream, { mimeType: preferredMime })
+        : new MediaRecorder(stream);
       mediaRecorderRef.current = recorder;
 
       recorder.ondataavailable = (e) => {
@@ -94,7 +113,7 @@ export function AudioTestPage() {
         setAudioUrl(URL.createObjectURL(blob));
       };
 
-      recorder.start();
+      recorder.start(250);
       setRecording(true);
 
       timerRef.current = window.setInterval(() => {
@@ -120,16 +139,16 @@ export function AudioTestPage() {
         <div>
           <h1 className="text-xl font-bold flex items-center gap-2">
             <Mic className="w-5 h-5" style={{ color: 'var(--accent-primary)' }} />
-            Browser Audio & Mic Check
+            Browser Audio &amp; Mic Check
           </h1>
           <p className="text-sm mt-1" style={{ color: 'var(--text-secondary)' }}>
-            Test your microphone input level and record a {maxSeconds}-second local clip before
+            Test your microphone input level and record a {maxSeconds}-second raw clip before
             joining a session.
           </p>
         </div>
 
         {error && (
-          <div className="p-3 rounded-lg text-sm bg-red-50 text-red-700 border border-red-200">
+          <div className="p-3 rounded-lg text-sm bg-red-950/60 text-red-300 border border-red-800">
             {error}
           </div>
         )}
@@ -140,10 +159,10 @@ export function AudioTestPage() {
             value={selectedDeviceId}
             disabled={recording}
             onChange={(e) => setSelectedDeviceId(e.target.value)}
-            className="w-full px-3 py-2 rounded-lg border text-sm bg-white"
+            className="w-full px-3 py-2 rounded-lg border text-sm"
             style={{ borderColor: 'var(--border-subtle)' }}
           >
-            {devices.length === 0 && <option value="">Default Microphone</option>}
+            <option value="">System Default Microphone</option>
             {devices.map((d, i) => (
               <option key={d.deviceId} value={d.deviceId}>
                 {d.label || `Microphone ${i + 1}`}
