@@ -27,3 +27,7 @@ frontend/.env
 backend/venv/
 frontend/node_modules/
 __pycache__/
+
+backend/db.sqlite3
+backend/requirement.txt
+*.pyc

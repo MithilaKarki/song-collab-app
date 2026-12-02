@@ -42,7 +42,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   async function login(email: string, displayName?: string) {
     const res = await apiFetch<{ user?: User } & User>('/auth/dev-login/', {
       method: 'POST',
-      body: JSON.stringify({ email, display_name: displayName || '' }),
+      body: JSON.stringify({ email, full_name: displayName || '' }),
     });
     setUser(res.user ?? res);
   }

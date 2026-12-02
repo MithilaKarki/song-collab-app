@@ -69,7 +69,7 @@ class DevLoginView(APIView):
         email = serializer.validated_data["email"].strip().lower()
         full_name = serializer.validated_data.get("full_name", "").strip()
         if not full_name:
-            full_name = email.split("@").replace(".", " ").title()
+            full_name = email.split("@")[0].replace(".", " ").title()
 
         user, created = User.objects.get_or_create(
             email=email,
