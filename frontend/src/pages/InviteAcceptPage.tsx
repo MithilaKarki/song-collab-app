@@ -58,7 +58,7 @@ export function InviteAcceptPage() {
 
   async function handleSwitchAccount() {
     await logout();
-    navigate('/login', { state: { from: `/invite/${token}` } });
+    navigate(`/login?next=${encodeURIComponent(`/invite/${token}`)}`);
   }
 
   return (

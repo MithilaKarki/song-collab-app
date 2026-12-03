@@ -1,0 +1,248 @@
+import { apiFetch } from './api';
+import type { Take, TakeUploadInitResponse } from '../types/songsync';
+
+/**
+ * Computes the exact duration of 1 bar (in seconds) from tempo (BPM) and time signature.
+ * Examples:
+ * - 120 BPM in 4/4 -> 4 * (60/120) = 2.0s per bar
+ * - 120 BPM in 6/8 -> 6 * (60/120 * 0.5) = 1.5s per bar
+ */
+export function getSecondsPerBar(tempo: number, timeSignature: string): number {
+  const [numStr, denStr] = timeSignature.split('/');
+  const numerator = Number(numStr) || 4;
+  const denominator = Number(denStr) || 4;
+  const quarterNoteSeconds = 60 / Math.max(20, tempo);
+  const beatSeconds = quarterNoteSeconds * (4 / denominator);
+  return numerator * beatSeconds;
+}
+
+export function barToSeconds(startBar: number, tempo: number, timeSignature: string): number {
+  const zeroIndexedBar = Math.max(0, startBar - 1);
+  return zeroIndexedBar * getSecondsPerBar(tempo, timeSignature);
+}
+
+export function secondsToBarFloat(seconds: number, tempo: number, timeSignature: string): number {
+  const spb = getSecondsPerBar(tempo, timeSignature);
+  return 1 + Math.max(0, seconds) / spb;
+}
+
+export function formatTimecode(seconds: number): string {
+  const clamped = Math.max(0, seconds);
+  const mins = Math.floor(clamped / 60);
+  const secs = Math.floor(clamped % 60);
+  const tenths = Math.floor((clamped - Math.floor(clamped)) * 10);
+  return `${mins}:${secs.toString().padStart(2, '0')}.${tenths}`;
+}
+
+export interface TrackScheduleItem {
+  takeId: string;
+  partId: string;
+  audioUrl: string;
+  startBar: number;
+  muted: boolean;
+}
+
+/**
+ * Multi-track sample-accurate Web Audio playback engine.
+ * Decodes each track into an AudioBuffer and starts all unmuted tracks
+ * against a single shared AudioContext hardware timestamp.
+ */
+export class MultiTrackAudioEngine {
+  private ctx: AudioContext | null = null;
+  private bufferCache = new Map<string, AudioBuffer>();
+  private activeNodes: { source: AudioBufferSourceNode; gain: GainNode; partId: string }[] = [];
+  private isPlaying = false;
+  private startedAtCtxTime = 0;
+  private startOffsetSec = 0;
+  private tempo = 120;
+  private timeSignature = '4/4';
+
+  private ensureContext(): AudioContext {
+    if (!this.ctx || this.ctx.state === 'closed') {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      this.ctx = new AudioCtx();
+    }
+    return this.ctx;
+  }
+
+  async loadBuffer(takeId: string, audioUrl: string): Promise<AudioBuffer> {
+    const cached = this.bufferCache.get(takeId);
+    if (cached) return cached;
+
+    const ctx = this.ensureContext();
+    const res = await fetch(audioUrl);
+    if (!res.ok) {
+      throw new Error(`Failed to fetch audio track (${res.status})`);
+    }
+    const arrayBuf = await res.arrayBuffer();
+    const decoded = await ctx.decodeAudioData(arrayBuf);
+    this.bufferCache.set(takeId, decoded);
+    return decoded;
+  }
+
+  getCurrentTime(): number {
+    if (!this.isPlaying || !this.ctx) {
+      return this.startOffsetSec;
+    }
+    return this.startOffsetSec + Math.max(0, this.ctx.currentTime - this.startedAtCtxTime);
+  }
+
+  getPlaying(): boolean {
+    return this.isPlaying;
+  }
+
+  stop(resetToSec?: number) {
+    for (const node of this.activeNodes) {
+      try {
+        node.source.stop();
+        node.source.disconnect();
+        node.gain.disconnect();
+      } catch {
+        // Already ended
+      }
+    }
+    this.activeNodes = [];
+    if (this.isPlaying) {
+      this.startOffsetSec = resetToSec !== undefined ? resetToSec : this.getCurrentTime();
+    } else if (resetToSec !== undefined) {
+      this.startOffsetSec = resetToSec;
+    }
+    this.isPlaying = false;
+  }
+
+  updateMutes(mutedPartIds: Set<string>) {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    for (const node of this.activeNodes) {
+      node.gain.gain.setTargetAtTime(mutedPartIds.has(node.partId) ? 0 : 1, now, 0.015);
+    }
+  }
+
+  async play(
+    tracks: TrackScheduleItem[],
+    offsetSec: number,
+    tempo: number,
+    timeSignature: string,
+    onEnded?: () => void
+  ) {
+    this.stop();
+    this.tempo = tempo;
+    this.timeSignature = timeSignature;
+
+    const playable = tracks.filter((t) => Boolean(t.audioUrl));
+    if (playable.length === 0) {
+      this.startOffsetSec = offsetSec;
+      return;
+    }
+
+    const ctx = this.ensureContext();
+    await ctx.resume();
+
+    const loaded = await Promise.all(
+      playable.map(async (track) => ({
+        track,
+        buffer: await this.loadBuffer(track.takeId, track.audioUrl),
+      }))
+    );
+
+    const scheduleAnchor = ctx.currentTime + 0.05;
+    let maxEndTimelineSec = offsetSec;
+
+    for (const { track, buffer } of loaded) {
+      const trackStartSec = barToSeconds(track.startBar, this.tempo, this.timeSignature);
+      const trackEndSec = trackStartSec + buffer.duration;
+      if (trackEndSec > maxEndTimelineSec) {
+        maxEndTimelineSec = trackEndSec;
+      }
+
+      if (offsetSec >= trackEndSec) continue;
+
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+
+      const gain = ctx.createGain();
+      gain.gain.value = track.muted ? 0 : 1;
+
+      source.connect(gain);
+      gain.connect(ctx.destination);
+
+      if (offsetSec <= trackStartSec) {
+        const delay = trackStartSec - offsetSec;
+        source.start(scheduleAnchor + delay, 0);
+      } else {
+        const bufferOffset = offsetSec - trackStartSec;
+        source.start(scheduleAnchor, bufferOffset);
+      }
+
+      this.activeNodes.push({ source, gain, partId: track.partId });
+    }
+
+    this.startedAtCtxTime = scheduleAnchor;
+    this.startOffsetSec = offsetSec;
+    this.isPlaying = true;
+
+    const totalRemainingMs = Math.max(0, (maxEndTimelineSec - offsetSec) * 1000) + 120;
+    window.setTimeout(() => {
+      if (this.isPlaying && this.getCurrentTime() >= maxEndTimelineSec - 0.05) {
+        this.stop(0);
+        onEnded?.();
+      }
+    }, totalRemainingMs);
+  }
+
+  dispose() {
+    this.stop(0);
+    if (this.ctx && this.ctx.state !== 'closed') {
+      this.ctx.close().catch(() => {});
+    }
+  }
+}
+
+/**
+ * Uploads an audio Blob or File directly to MinIO/SeaweedFS via presigned S3 PUT URL,
+ * then triggers backend Celery transcoding + waveform peak extraction.
+ */
+export async function uploadTakeFile(
+  songId: string,
+  partId: string,
+  fileOrBlob: File | Blob,
+  filename: string,
+  startBar: number
+): Promise<Take> {
+  const contentType = fileOrBlob.type || 'application/octet-stream';
+
+  const init = await apiFetch<TakeUploadInitResponse>(
+    `/songs/${songId}/parts/${partId}/takes/upload-init/`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        filename,
+        content_type: contentType,
+        file_size_bytes: fileOrBlob.size,
+        start_bar: Math.max(1, Math.floor(startBar)),
+      }),
+    }
+  );
+
+  const s3Response = await fetch(init.upload_url, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': contentType,
+      ...(init.required_headers || {}),
+    },
+    body: fileOrBlob,
+  });
+
+  if (!s3Response.ok) {
+    throw new Error(`Direct audio storage upload failed (${s3Response.status}).`);
+  }
+
+  const completed = await apiFetch<{ take: Take }>(
+    `/songs/${songId}/takes/${init.take.id}/upload-complete/`,
+    { method: 'POST' }
+  );
+
+  return completed.take;
+}

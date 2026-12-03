@@ -20,26 +20,22 @@ export function AudioTestPage() {
   const rafRef = useRef<number | null>(null);
   const timerRef = useRef<number | null>(null);
 
-  useEffect(() => {
-    async function loadMics() {
-      try {
-        const tempStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        tempStream.getTracks().forEach((t) => t.stop());
-        const all = await navigator.mediaDevices.enumerateDevices();
-        const inputs = all.filter((d) => d.kind === 'audioinput');
-        setDevices(inputs);
-        if (inputs.length > 0 && inputs.deviceId) {
-          setSelectedDeviceId(inputs.deviceId);
-        }
-      } catch {
-        setError('Microphone permission is required to run the browser audio check.');
-      }
+  async function refreshDevices() {
+    if (!navigator.mediaDevices?.enumerateDevices) return;
+    const all = await navigator.mediaDevices.enumerateDevices();
+    const inputs = all.filter((d) => d.kind === 'audioinput' && d.deviceId);
+    setDevices(inputs);
+    if (inputs.length > 0 && !selectedDeviceId) {
+      setSelectedDeviceId(inputs[0].deviceId);
     }
-    loadMics();
+  }
+
+  useEffect(() => {
+    refreshDevices().catch(() => {});
     return () => stopEverything();
   }, []);
 
-  function stopEverything() {
+function stopEverything() {
     if (rafRef.current) cancelAnimationFrame(rafRef.current);
     if (timerRef.current) clearInterval(timerRef.current);
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
@@ -70,10 +66,15 @@ export function AudioTestPage() {
         audioConstraints.deviceId = { ideal: selectedDeviceId };
       }
 
+      // Request mic inside user click gesture (required by Safari)
       const stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
       streamRef.current = stream;
 
-      const audioCtx = new AudioContext();
+      // Refresh device labels now that permission has been granted
+      await refreshDevices();
+
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const audioCtx = new AudioCtx();
       await audioCtx.resume();
       audioCtxRef.current = audioCtx;
 
@@ -97,23 +98,29 @@ export function AudioTestPage() {
       updateMeter();
 
       const chunks: BlobPart[] = [];
-      const preferredMime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find(
-        (type) => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(type)
-      );
+      const preferredMime = [
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/mp4;codecs=mp4a.40.2',
+        'audio/mp4',
+      ].find((type) => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(type));
+
       const recorder = preferredMime
         ? new MediaRecorder(stream, { mimeType: preferredMime })
         : new MediaRecorder(stream);
       mediaRecorderRef.current = recorder;
 
       recorder.ondataavailable = (e) => {
-        if (e.data.size > 0) chunks.push(e.data);
+        if (e.data && e.data.size > 0) chunks.push(e.data);
       };
       recorder.onstop = () => {
-        const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+        const finalMime = recorder.mimeType || preferredMime || 'audio/mp4';
+        const blob = new Blob(chunks, { type: finalMime });
         setAudioUrl(URL.createObjectURL(blob));
       };
 
-      recorder.start(250);
+      // Start without timeslice for maximum Safari compatibility
+      recorder.start();
       setRecording(true);
 
       timerRef.current = window.setInterval(() => {
@@ -126,10 +133,10 @@ export function AudioTestPage() {
         });
       }, 1000);
     } catch {
-      setError('Could not access the selected microphone.');
+      setError('Could not access the microphone. Please check browser microphone permissions.');
     }
   }
-
+  
   return (
     <div className="max-w-xl mx-auto px-6 py-10">
       <div

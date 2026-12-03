@@ -1,6 +1,12 @@
+import os
 from django.conf import settings
 from rest_framework import serializers
-from .models import Invitation, Part, Song, SongMembership, User
+from .models import Invitation, Part, Song, SongMembership, SongVersion, Take, User
+
+ALLOWED_AUDIO_EXTENSIONS = {
+    ".wav", ".wave", ".aif", ".aiff", ".flac",
+    ".mp3", ".m4a", ".aac", ".ogg", ".oga", ".opus", ".webm",
+}
 
 
 class UserSerializer(serializers.ModelSerializer):
@@ -28,7 +34,7 @@ class PartSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Part
-        fields = ["id", "name", "position", "assigned_to", "assigned_to_id", "created_at"]
+        fields = ["id", "name", "brief", "position", "assigned_to", "assigned_to_id", "created_at"]
         read_only_fields = ["id", "position", "created_at"]
 
     def validate_assigned_to_id(self, value):
@@ -101,3 +107,91 @@ class SongCreateUpdateSerializer(serializers.ModelSerializer):
                 f"Tempo must be between {bpm_min} and {bpm_max} BPM."
             )
         return value
+
+
+class TakeUploadInitSerializer(serializers.Serializer):
+    filename = serializers.CharField(max_length=255)
+    content_type = serializers.CharField(max_length=100, required=False, default="application/octet-stream")
+    file_size_bytes = serializers.IntegerField(min_value=1)
+    start_bar = serializers.IntegerField(min_value=1, default=1)
+
+    def validate_filename(self, value):
+        ext = os.path.splitext(value.strip())[1].lower()
+        if ext not in ALLOWED_AUDIO_EXTENSIONS:
+            raise serializers.ValidationError(
+                f"Unsupported audio format '{ext}'. Allowed: WAV, AIFF, FLAC, MP3, M4A/AAC, OGG, WebM."
+            )
+        return os.path.basename(value.strip())
+
+    def validate_file_size_bytes(self, value):
+        max_bytes = getattr(settings, "MAX_TAKE_BYTES", 100 * 1024 * 1024)
+        if value > max_bytes:
+            max_mb = max_bytes // (1024 * 1024)
+            raise serializers.ValidationError(f"Audio file cannot exceed {max_mb} MB.")
+        return value
+
+
+class TakeProposeSerializer(serializers.Serializer):
+    proposal_note = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
+
+
+class TakeRejectSerializer(serializers.Serializer):
+    rejection_reason = serializers.CharField(max_length=500, allow_blank=False)
+
+    def validate_rejection_reason(self, value):
+        cleaned = value.strip()
+        if not cleaned:
+            raise serializers.ValidationError("A rejection reason is required.")
+        return cleaned
+
+
+class TakeSerializer(serializers.ModelSerializer):
+    author = UserSerializer(read_only=True)
+    part_name = serializers.CharField(source="part.name", read_only=True)
+    audio_url = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Take
+        fields = [
+            "id",
+            "song_id",
+            "part_id",
+            "part_name",
+            "author",
+            "status",
+            "start_bar",
+            "duration_seconds",
+            "file_size_bytes",
+            "waveform_peaks",
+            "proposal_note",
+            "rejection_reason",
+            "failure_reason",
+            "audio_url",
+            "created_at",
+            "updated_at",
+        ]
+
+    def get_audio_url(self, obj):
+        if not obj.processed_s3_key:
+            return None
+        if obj.status in {Take.Status.PROCESSING, Take.Status.PROCESSING_FAILED}:
+            return None
+        presign_fn = self.context.get("presign_get")
+        if presign_fn:
+            return presign_fn(obj.processed_s3_key)
+        return None
+
+
+class SongVersionSerializer(serializers.ModelSerializer):
+    created_by = UserSerializer(read_only=True)
+
+    class Meta:
+        model = SongVersion
+        fields = [
+            "id",
+            "version_number",
+            "created_by",
+            "accepted_take_id",
+            "part_takes",
+            "created_at",
+        ]

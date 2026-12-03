@@ -1,10 +1,11 @@
-
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
+  Check,
+  Copy,
   Edit3,
   Plus,
   Send,
@@ -12,6 +13,7 @@ import {
   UserPlus,
   XCircle,
 } from 'lucide-react';
+import { StudioTimeline } from '../components/StudioTimeline';
 import { useAuth } from '../context/AuthContext';
 import { ApiError, apiFetch } from '../lib/api';
 import type { Part, SongDetail } from '../types/songsync';
@@ -37,6 +39,7 @@ export function SongDetailPage() {
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState<'COLLABORATOR' | 'LISTENER'>('COLLABORATOR');
   const [inviteSuccess, setInviteSuccess] = useState('');
+  const [copiedInviteId, setCopiedInviteId] = useState<string | null>(null);
 
   const loadSong = useCallback(async () => {
     try {
@@ -112,7 +115,6 @@ export function SongDetailPage() {
       setActionError(err instanceof ApiError ? err.message : 'Could not assign part.');
     }
   }
-
   async function handleMovePart(index: number, direction: -1 | 1) {
     if (!song) return;
     const target = index + direction;
@@ -153,12 +155,21 @@ export function SongDetailPage() {
         method: 'POST',
         body: JSON.stringify({ email: inviteEmail, role: inviteRole }),
       });
-      setInviteSuccess(`Invitation sent to ${inviteEmail}! Check Mailpit at localhost:8025.`);
+      setInviteSuccess(`Invitation sent to ${inviteEmail}!`);
       setInviteEmail('');
       await loadSong();
     } catch (err) {
       setActionError(err instanceof ApiError ? err.message : 'Could not send invitation.');
     }
+  }
+
+  async function handleCopyInviteLink(inviteId: string, token: string) {
+    const inviteUrl = `${window.location.origin}/invites/${token}`;
+    await navigator.clipboard.writeText(inviteUrl);
+    setCopiedInviteId(inviteId);
+    window.setTimeout(() => {
+      setCopiedInviteId((prev) => (prev === inviteId ? null : prev));
+    }, 2000);
   }
 
   async function handleRevokeInvite(inviteId: string) {
@@ -211,6 +222,7 @@ export function SongDetailPage() {
         </div>
       )}
 
+      {/* Song Header Card */}
       <div
         className="rounded-xl border p-6 shadow-sm"
         style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
@@ -328,6 +340,9 @@ export function SongDetailPage() {
         )}
       </div>
 
+      {/* Multi-Track DAW Timeline & Take Collaboration Workspace */}
+      <StudioTimeline song={song} />
+
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <div
           className="lg:col-span-2 rounded-xl border p-6 shadow-sm space-y-5"
@@ -371,7 +386,6 @@ export function SongDetailPage() {
               </button>
             </form>
           )}
-
           {song.parts.length === 0 ? (
             <p className="text-sm py-6 text-center" style={{ color: 'var(--text-secondary)' }}>
               No parts defined yet. {isOwner ? 'Add up to 10 parts above.' : ''}
@@ -410,8 +424,12 @@ export function SongDetailPage() {
                           disabled={idx === 0}
                           onClick={() => handleMovePart(idx, -1)}
                           title="Move up"
-                          className="p-1 rounded border bg-white disabled:opacity-30 cursor-pointer"
-                          style={{ borderColor: 'var(--border-subtle)' }}
+                          className="p-1.5 rounded border disabled:opacity-30 cursor-pointer hover:opacity-80"
+                          style={{
+                            backgroundColor: 'var(--bg-surface)',
+                            borderColor: 'var(--border-subtle)',
+                            color: 'var(--text-primary)',
+                          }}
                         >
                           <ArrowUp className="w-3.5 h-3.5" />
                         </button>
@@ -420,8 +438,12 @@ export function SongDetailPage() {
                           disabled={idx === song.parts.length - 1}
                           onClick={() => handleMovePart(idx, 1)}
                           title="Move down"
-                          className="p-1 rounded border bg-white disabled:opacity-30 cursor-pointer"
-                          style={{ borderColor: 'var(--border-subtle)' }}
+                          className="p-1.5 rounded border disabled:opacity-30 cursor-pointer hover:opacity-80"
+                          style={{
+                            backgroundColor: 'var(--bg-surface)',
+                            borderColor: 'var(--border-subtle)',
+                            color: 'var(--text-primary)',
+                          }}
                         >
                           <ArrowDown className="w-3.5 h-3.5" />
                         </button>
@@ -429,8 +451,11 @@ export function SongDetailPage() {
                           type="button"
                           onClick={() => handleDeletePart(part.id)}
                           title="Remove part"
-                          className="p-1 rounded border bg-white text-red-600 cursor-pointer"
-                          style={{ borderColor: 'var(--border-subtle)' }}
+                          className="p-1.5 rounded border text-red-400 cursor-pointer hover:bg-red-950/40"
+                          style={{
+                            backgroundColor: 'var(--bg-surface)',
+                            borderColor: 'var(--border-subtle)',
+                          }}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -527,24 +552,51 @@ export function SongDetailPage() {
                   <div className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
                     Pending Invitations
                   </div>
-                  {song.invitations.map((inv) => (
+                 {song.invitations.map((inv) => (
                     <div
                       key={inv.id}
-                      className="flex items-center justify-between text-xs p-2 rounded border"
+                      className="flex items-center justify-between gap-2 text-xs p-2 rounded border"
                       style={{ borderColor: 'var(--border-subtle)' }}
                     >
                       <div className="truncate pr-2">
                         <div className="font-medium truncate">{inv.email}</div>
                         <div style={{ color: 'var(--text-secondary)' }}>{inv.role}</div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => handleRevokeInvite(inv.id)}
-                        title="Revoke invite"
-                        className="text-red-600 hover:opacity-80 cursor-pointer shrink-0"
-                      >
-                        <XCircle className="w-4 h-4" />
-                      </button>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleCopyInviteLink(inv.id, inv.token)}
+                          title="Copy invite link"
+                          className="flex items-center gap-1 px-2 py-1 rounded border hover:opacity-80 cursor-pointer"
+                          style={{
+                            backgroundColor: 'var(--bg-subtle)',
+                            borderColor: 'var(--border-subtle)',
+                            color: 'var(--text-primary)',
+                          }}
+                        >
+                          {copiedInviteId === inv.id ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 text-emerald-400" />
+                              <span className="text-emerald-400 font-medium">Copied</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" />
+                              <span>Copy Link</span>
+                            </>
+                          )}
+                        </button>
+
+
+                        <button
+                          type="button"
+                          onClick={() => handleRevokeInvite(inv.id)}
+                          title="Revoke invite"
+                          className="text-red-600 hover:opacity-80 cursor-pointer p-1"
+                        >
+                          <XCircle className="w-4 h-4" />
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>

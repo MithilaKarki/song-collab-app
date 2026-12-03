@@ -1,0 +1,1140 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  Clock,
+  History,
+  Loader2,
+  Mic,
+  Pause,
+  Play,
+  Send,
+  Square,
+  Trash2,
+  Upload,
+  XCircle,
+} from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
+import { ApiError, apiFetch } from '../lib/api';
+import {
+  MultiTrackAudioEngine,
+  barToSeconds,
+  formatTimecode,
+  getSecondsPerBar,
+  secondsToBarFloat,
+  uploadTakeFile,
+} from '../lib/audioEngine';
+import type { Part, SongDetail, SongVersion, SongVersionsResponse, Take } from '../types/songsync';
+
+interface StudioTimelineProps {
+  song: SongDetail;
+}
+
+const PIXELS_PER_BAR = 44;
+
+export function StudioTimeline({ song }: StudioTimelineProps) {
+  const { user } = useAuth();
+  const isOwner = song.current_user_role === 'OWNER';
+  const isListener = song.current_user_role === 'LISTENER';
+
+  const [takes, setTakes] = useState<Take[]>([]);
+  const [versions, setVersions] = useState<SongVersion[]>([]);
+  const [currentVersionNum, setCurrentVersionNum] = useState(0);
+  const [showVersions, setShowVersions] = useState(false);
+
+  const [loading, setLoading] = useState(true);
+  const [studioError, setStudioError] = useState('');
+
+  const engineRef = useRef<MultiTrackAudioEngine | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [isBuffering, setIsBuffering] = useState(false);
+  const [playheadSec, setPlayheadSec] = useState(0);
+
+  const [mutedParts, setMutedParts] = useState<Set<string>>(new Set());
+  const [soloPartId, setSoloPartId] = useState<string | null>(null);
+  const [previewTakeByPart, setPreviewTakeByPart] = useState<Record<string, string>>({});
+  const [activePartId, setActivePartId] = useState<string | null>(null);
+  const [captureStartBar, setCaptureStartBar] = useState(1);
+  const [monitorBacking, setMonitorBacking] = useState(false);
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
+  const [micLevel, setMicLevel] = useState(0);
+  const [uploadingPartId, setUploadingPartId] = useState<string | null>(null);
+
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const meterCtxRef = useRef<AudioContext | null>(null);
+  const meterRafRef = useRef<number | null>(null);
+  const recordTimerRef = useRef<number | null>(null);
+
+  const [proposingTakeId, setProposingTakeId] = useState<string | null>(null);
+  const [proposalNote, setProposalNote] = useState('');
+  const [rejectingTakeId, setRejectingTakeId] = useState<string | null>(null);
+  const [rejectionReason, setRejectionReason] = useState('');
+  const [submittingAction, setSubmittingAction] = useState(false);
+
+  const loadStudioData = useCallback(async () => {
+    try {
+      const [takesRes, versionsRes] = await Promise.all([
+        apiFetch<{ takes: Take[] }>(`/songs/${song.id}/takes/`),
+        apiFetch<SongVersionsResponse>(`/songs/${song.id}/versions/`),
+      ]);
+      setTakes(takesRes.takes);
+      setVersions(versionsRes.versions);
+      setCurrentVersionNum(versionsRes.current_version_number);
+    } catch (err) {
+      setStudioError(err instanceof ApiError ? err.message : 'Failed to load studio tracks.');
+    } finally {
+      setLoading(false);
+    }
+  }, [song.id]);
+
+  useEffect(() => {
+    loadStudioData();
+  }, [loadStudioData]);
+
+  useEffect(() => {
+    const hasProcessing = takes.some((t) => t.status === 'PROCESSING');
+    if (!hasProcessing) return;
+    const interval = window.setInterval(() => {
+      loadStudioData();
+    }, 2500);
+    return () => clearInterval(interval);
+  }, [takes, loadStudioData]);
+
+  useEffect(() => {
+    const engine = new MultiTrackAudioEngine();
+    engineRef.current = engine;
+    return () => {
+      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      engine.dispose();
+    };
+  }, []);
+  const secondsPerBar = useMemo(
+    () => getSecondsPerBar(song.tempo, song.time_signature),
+    [song.tempo, song.time_signature]
+  );
+
+  const activeTakeForPart = useCallback(
+    (partId: string): Take | undefined => {
+      const partTakes = takes.filter((t) => t.part_id === partId);
+      const previewId = previewTakeByPart[partId];
+      if (previewId) {
+        const found = partTakes.find((t) => t.id === previewId);
+        if (found) return found;
+      }
+      const accepted = partTakes.find((t) => t.status === 'ACCEPTED');
+      if (accepted) return accepted;
+      return [...partTakes].reverse().find((t) => t.audio_url);
+    },
+    [takes, previewTakeByPart]
+  );
+
+  const effectiveMutedSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of song.parts) {
+      if (soloPartId) {
+        if (p.id !== soloPartId) set.add(p.id);
+      } else if (mutedParts.has(p.id)) {
+        set.add(p.id);
+      }
+    }
+    return set;
+  }, [song.parts, mutedParts, soloPartId]);
+
+  useEffect(() => {
+    engineRef.current?.updateMutes(effectiveMutedSet);
+  }, [effectiveMutedSet]);
+
+  const totalBars = useMemo(() => {
+    let maxEndSec = 32 * secondsPerBar;
+    for (const p of song.parts) {
+      const t = activeTakeForPart(p.id);
+      if (t) {
+        const endSec = barToSeconds(t.start_bar, song.tempo, song.time_signature) + t.duration_seconds;
+        if (endSec + 4 * secondsPerBar > maxEndSec) {
+          maxEndSec = endSec + 4 * secondsPerBar;
+        }
+      }
+    }
+    return Math.max(32, Math.ceil(maxEndSec / secondsPerBar));
+  }, [song.parts, song.tempo, song.time_signature, secondsPerBar, activeTakeForPart]);
+
+  const startPlayheadLoop = useCallback(() => {
+    const tick = () => {
+      if (!engineRef.current || !engineRef.current.getPlaying()) return;
+      setPlayheadSec(engineRef.current.getCurrentTime());
+      rafRef.current = requestAnimationFrame(tick);
+    };
+    rafRef.current = requestAnimationFrame(tick);
+  }, []);
+  async function handlePlayPause(overrideOffsetSec?: number) {
+    const engine = engineRef.current;
+    if (!engine) return;
+
+    if (isPlaying && overrideOffsetSec === undefined) {
+      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      engine.stop();
+      setPlayheadSec(engine.getCurrentTime());
+      setIsPlaying(false);
+      return;
+    }
+
+    const offset = overrideOffsetSec !== undefined ? overrideOffsetSec : playheadSec;
+    const scheduleItems = song.parts
+      .map((part) => {
+        const take = activeTakeForPart(part.id);
+        if (!take || !take.audio_url) return null;
+        return {
+          takeId: take.id,
+          partId: part.id,
+          audioUrl: take.audio_url,
+          startBar: take.start_bar,
+          muted: effectiveMutedSet.has(part.id),
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    if (scheduleItems.length === 0) return;
+
+    setStudioError('');
+    setIsBuffering(true);
+    try {
+      await engine.play(scheduleItems, offset, song.tempo, song.time_signature, () => {
+        if (rafRef.current) cancelAnimationFrame(rafRef.current);
+        setIsPlaying(false);
+        setPlayheadSec(0);
+      });
+      setIsPlaying(true);
+      startPlayheadLoop();
+    } catch (err) {
+      setStudioError(err instanceof Error ? err.message : 'Audio playback error.');
+      setIsPlaying(false);
+    } finally {
+      setIsBuffering(false);
+    }
+  }
+
+  function handleStop() {
+    if (rafRef.current) cancelAnimationFrame(rafRef.current);
+    engineRef.current?.stop(0);
+    setIsPlaying(false);
+    setPlayheadSec(0);
+  }
+
+  function handleRulerClick(e: React.MouseEvent<HTMLDivElement>) {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const clickX = Math.max(0, e.clientX - rect.left);
+    const clickedBar = clickX / PIXELS_PER_BAR;
+    const targetSec = clickedBar * secondsPerBar;
+    setPlayheadSec(targetSec);
+    if (isPlaying) {
+      handlePlayPause(targetSec);
+    } else {
+      engineRef.current?.stop(targetSec);
+    }
+  }
+
+  function toggleMute(partId: string) {
+    setMutedParts((prev) => {
+      const next = new Set(prev);
+      if (next.has(partId)) next.delete(partId);
+      else next.add(partId);
+      return next;
+    });
+  }
+
+  function canRecordPart(part: Part): boolean {
+    if (isListener) return false;
+    if (isOwner) return true;
+    return part.assigned_to?.id === user?.id;
+  }
+
+  function cleanupMic() {
+    if (meterRafRef.current) cancelAnimationFrame(meterRafRef.current);
+    if (recordTimerRef.current) clearInterval(recordTimerRef.current);
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    if (meterCtxRef.current && meterCtxRef.current.state !== 'closed') {
+      meterCtxRef.current.close().catch(() => {});
+      meterCtxRef.current = null;
+    }
+    setIsRecording(false);
+    setMicLevel(0);
+  }
+  async function startPartRecording(part: Part) {
+    setStudioError('');
+    setRecordSeconds(0);
+    const startSec = barToSeconds(captureStartBar, song.tempo, song.time_signature);
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+        },
+      });
+      streamRef.current = stream;
+
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const meterCtx = new AudioCtx();
+      await meterCtx.resume();
+      meterCtxRef.current = meterCtx;
+
+      const src = meterCtx.createMediaStreamSource(stream);
+      const analyser = meterCtx.createAnalyser();
+      analyser.fftSize = 512;
+      src.connect(analyser);
+      const buf = new Uint8Array(analyser.fftSize);
+
+      const updateMeter = () => {
+        analyser.getByteTimeDomainData(buf);
+        let sum = 0;
+        for (let i = 0; i < buf.length; i++) {
+          const v = (buf[i] - 128) / 128;
+          sum += v * v;
+        }
+        setMicLevel(Math.min(100, Math.round(Math.sqrt(sum / buf.length) * 350)));
+        meterRafRef.current = requestAnimationFrame(updateMeter);
+      };
+      updateMeter();
+
+      const chunks: BlobPart[] = [];
+      const preferredMime = [
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/mp4;codecs=mp4a.40.2',
+        'audio/mp4',
+      ].find((t) => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(t));
+
+      const recorder = preferredMime
+        ? new MediaRecorder(stream, { mimeType: preferredMime })
+        : new MediaRecorder(stream);
+      mediaRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+      };
+
+      recorder.onstop = async () => {
+        const finalMime = recorder.mimeType || preferredMime || 'audio/mp4';
+        const ext = finalMime.includes('webm') ? '.webm' : '.m4a';
+        const blob = new Blob(chunks, { type: finalMime });
+        cleanupMic();
+
+        if (blob.size === 0) return;
+        setUploadingPartId(part.id);
+        try {
+          const created = await uploadTakeFile(
+            song.id,
+            part.id,
+            blob,
+            `${part.name.toLowerCase().replace(/\s+/g, '_')}_take${ext}`,
+            captureStartBar
+          );
+          setPreviewTakeByPart((prev) => ({ ...prev, [part.id]: created.id }));
+          await loadStudioData();
+        } catch (err) {
+          setStudioError(err instanceof Error ? err.message : 'Failed to upload recorded take.');
+        } finally {
+          setUploadingPartId(null);
+        }
+      };
+
+      if (monitorBacking) {
+        await handlePlayPause(startSec);
+      }
+
+      recorder.start();
+      setIsRecording(true);
+      recordTimerRef.current = window.setInterval(() => {
+        setRecordSeconds((s) => s + 1);
+      }, 1000);
+    } catch {
+      cleanupMic();
+      setStudioError('Microphone access denied. Check your browser audio permissions.');
+    }
+  }
+
+  function stopPartRecording() {
+    if (isPlaying) handleStop();
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+    } else {
+      cleanupMic();
+    }
+  }
+  async function handleFileSelect(part: Part, e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setStudioError('');
+    setUploadingPartId(part.id);
+    try {
+      const created = await uploadTakeFile(song.id, part.id, file, file.name, captureStartBar);
+      setPreviewTakeByPart((prev) => ({ ...prev, [part.id]: created.id }));
+      await loadStudioData();
+    } catch (err) {
+      setStudioError(err instanceof ApiError ? err.message : err instanceof Error ? err.message : 'Upload failed.');
+    } finally {
+      setUploadingPartId(null);
+    }
+  }
+
+  async function handleProposeTake(takeId: string) {
+    setSubmittingAction(true);
+    setStudioError('');
+    try {
+      await apiFetch(`/songs/${song.id}/takes/${takeId}/propose/`, {
+        method: 'POST',
+        body: JSON.stringify({ proposal_note: proposalNote }),
+      });
+      setProposingTakeId(null);
+      setProposalNote('');
+      await loadStudioData();
+    } catch (err) {
+      setStudioError(err instanceof ApiError ? err.message : 'Could not propose take.');
+    } finally {
+      setSubmittingAction(false);
+    }
+  }
+
+  async function handleAcceptTake(take: Take) {
+    setSubmittingAction(true);
+    setStudioError('');
+    try {
+      await apiFetch(`/songs/${song.id}/takes/${take.id}/accept/`, { method: 'POST' });
+      setPreviewTakeByPart((prev) => {
+        const copy = { ...prev };
+        delete copy[take.part_id];
+        return copy;
+      });
+      await loadStudioData();
+    } catch (err) {
+      setStudioError(err instanceof ApiError ? err.message : 'Could not accept take.');
+    } finally {
+      setSubmittingAction(false);
+    }
+  }
+
+  async function handleRejectTake(takeId: string) {
+    if (!rejectionReason.trim()) return;
+    setSubmittingAction(true);
+    setStudioError('');
+    try {
+      await apiFetch(`/songs/${song.id}/takes/${takeId}/reject/`, {
+        method: 'POST',
+        body: JSON.stringify({ rejection_reason: rejectionReason.trim() }),
+      });
+      setRejectingTakeId(null);
+      setRejectionReason('');
+      await loadStudioData();
+    } catch (err) {
+      setStudioError(err instanceof ApiError ? err.message : 'Could not reject take.');
+    } finally {
+      setSubmittingAction(false);
+    }
+  }
+
+  async function handleDeleteTake(takeId: string) {
+    setStudioError('');
+    try {
+      await apiFetch(`/songs/${song.id}/takes/${takeId}/`, { method: 'DELETE' });
+      await loadStudioData();
+    } catch (err) {
+      setStudioError(err instanceof ApiError ? err.message : 'Could not delete take.');
+    }
+  }
+
+  const proposedQueue = useMemo(() => takes.filter((t) => t.status === 'PROPOSED'), [takes]);
+  const playheadBarFloat = secondsToBarFloat(playheadSec, song.tempo, song.time_signature);
+  const playheadLeftPx = Math.max(0, (playheadBarFloat - 1) * PIXELS_PER_BAR);
+  return (
+    <div
+      className="rounded-xl border shadow-sm overflow-hidden"
+      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+    >
+      <div
+        className="px-5 py-3.5 border-b flex flex-wrap items-center justify-between gap-4"
+        style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-subtle)' }}
+      >
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            disabled={isBuffering}
+            onClick={() => handlePlayPause()}
+            className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50"
+            style={{ backgroundColor: 'var(--accent-primary)', color: 'var(--accent-text)' }}
+          >
+            {isBuffering ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : isPlaying ? (
+              <Pause className="w-4 h-4" />
+            ) : (
+              <Play className="w-4 h-4" />
+            )}
+            {isPlaying ? 'Pause' : 'Play Mix'}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleStop}
+            className="p-2 rounded-lg border hover:opacity-80 cursor-pointer"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-subtle)',
+              color: 'var(--text-primary)',
+            }}
+            title="Stop & return to Bar 1"
+          >
+            <Square className="w-4 h-4" />
+          </button>
+
+          <div
+            className="px-3 py-1.5 rounded-lg border font-mono text-xs flex items-center gap-3"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-subtle)',
+              color: 'var(--text-primary)',
+            }}
+          >
+            <span>
+              Bar <strong>{playheadBarFloat.toFixed(1)}</strong>
+            </span>
+            <span className="opacity-40">|</span>
+            <span>{formatTimecode(playheadSec)}</span>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setShowVersions((v) => !v)}
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer hover:opacity-80"
+          style={{
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'var(--border-subtle)',
+            color: 'var(--text-primary)',
+          }}
+        >
+          <History className="w-3.5 h-3.5" />
+          Version {currentVersionNum > 0 ? `v${currentVersionNum}` : 'Draft (0)'}
+        </button>
+      </div>
+
+      {showVersions && (
+        <div
+          className="px-5 py-3 border-b text-xs space-y-2"
+          style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-subtle)' }}
+        >
+          <div className="font-semibold">Immutable Song Version History</div>
+          {versions.length === 0 ? (
+            <p style={{ color: 'var(--text-secondary)' }}>
+              No versions yet. Accepting a take creates Version 1 automatically.
+            </p>
+          ) : (
+            <div className="space-y-1.5 max-h-40 overflow-y-auto">
+              {versions.map((v) => (
+                <div
+                  key={v.id}
+                  className="flex items-center justify-between px-3 py-1.5 rounded border"
+                  style={{
+                    backgroundColor: 'var(--bg-surface)',
+                    borderColor: 'var(--border-subtle)',
+                  }}
+                >
+                  <div>
+                    <span className="font-bold">v{v.version_number}</span>{' '}
+                    <span style={{ color: 'var(--text-secondary)' }}>
+                      • {Object.keys(v.part_takes).length} active part(s) • approved by{' '}
+                      {v.created_by?.full_name || v.created_by?.email || 'Owner'}
+                    </span>
+                  </div>
+                  <span style={{ color: 'var(--text-secondary)' }}>
+                    {new Date(v.created_at).toLocaleString()}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+      {studioError && (
+        <div className="mx-5 mt-4 p-3 rounded-lg text-xs bg-red-950/60 text-red-200 border border-red-800 flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{studioError}</span>
+        </div>
+      )}
+
+      {isOwner && proposedQueue.length > 0 && (
+        <div className="mx-5 mt-4 p-4 rounded-xl border border-amber-700/60 bg-amber-950/30 space-y-3">
+          <div className="text-xs font-bold uppercase tracking-wide text-amber-300">
+            Pending Review Queue ({proposedQueue.length} Proposed Take{proposedQueue.length > 1 ? 's' : ''})
+          </div>
+          <div className="space-y-2.5">
+            {proposedQueue.map((take) => (
+              <div
+                key={take.id}
+                className="p-3 rounded-lg border flex flex-wrap items-center justify-between gap-3"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border-subtle)',
+                }}
+              >
+                <div className="space-y-0.5 text-xs">
+                  <div className="font-semibold">
+                    {take.part_name}{' '}
+                    <span className="font-normal" style={{ color: 'var(--text-secondary)' }}>
+                      by {take.author.full_name || take.author.email} • Starts at Bar {take.start_bar} (
+                      {take.duration_seconds.toFixed(1)}s)
+                    </span>
+                  </div>
+                  {take.proposal_note && (
+                    <p className="italic" style={{ color: 'var(--text-secondary)' }}>
+                      “{take.proposal_note}”
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPreviewTakeByPart((prev) => ({ ...prev, [take.part_id]: take.id }));
+                      handlePlayPause(barToSeconds(take.start_bar, song.tempo, song.time_signature));
+                    }}
+                    className="px-2.5 py-1.5 rounded border text-xs font-medium cursor-pointer hover:opacity-80"
+                    style={{
+                      backgroundColor: 'var(--bg-subtle)',
+                      borderColor: 'var(--border-subtle)',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    Audition in Mix
+                  </button>
+                  <button
+                    type="button"
+                    disabled={submittingAction}
+                    onClick={() => handleAcceptTake(take)}
+                    className="flex items-center gap-1 px-3 py-1.5 rounded bg-emerald-600 text-white text-xs font-semibold cursor-pointer hover:bg-emerald-500 disabled:opacity-50"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    Accept &amp; Publish
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRejectingTakeId(take.id);
+                      setRejectionReason('');
+                    }}
+                    className="flex items-center gap-1 px-2.5 py-1.5 rounded border border-red-700/70 text-red-400 text-xs font-medium cursor-pointer hover:bg-red-950/40"
+                  >
+                    <XCircle className="w-3.5 h-3.5" />
+                    Reject
+                  </button>
+                </div>
+
+                {rejectingTakeId === take.id && (
+                  <div className="w-full pt-2 border-t flex gap-2" style={{ borderColor: 'var(--border-subtle)' }}>
+                    <input
+                      type="text"
+                      placeholder="Required note for collaborator..."
+                      value={rejectionReason}
+                      onChange={(e) => setRejectionReason(e.target.value)}
+                      className="flex-1 px-3 py-1.5 rounded border text-xs"
+                      style={{
+                        backgroundColor: 'var(--bg-subtle)',
+                        borderColor: 'var(--border-subtle)',
+                        color: 'var(--text-primary)',
+                      }}
+                    />
+                    <button
+                      type="button"
+                      disabled={submittingAction || !rejectionReason.trim()}
+                      onClick={() => handleRejectTake(take.id)}
+                      className="px-3 py-1.5 rounded bg-red-600 text-white text-xs font-semibold cursor-pointer disabled:opacity-40"
+                    >
+                      Confirm Reject
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+      {loading ? (
+        <div className="p-8 text-center text-xs" style={{ color: 'var(--text-secondary)' }}>
+          Loading multi-track studio...
+        </div>
+      ) : song.parts.length === 0 ? (
+        <div className="p-8 text-center text-sm" style={{ color: 'var(--text-secondary)' }}>
+          Add instrument or vocal parts below to start recording and layering tracks.
+        </div>
+      ) : (
+        <div className="flex overflow-x-auto">
+          <div
+            className="w-64 shrink-0 border-r z-10"
+            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+          >
+            <div
+              className="h-8 px-3 border-b flex items-center text-[11px] font-semibold uppercase tracking-wider"
+              style={{
+                backgroundColor: 'var(--bg-subtle)',
+                borderColor: 'var(--border-subtle)',
+                color: 'var(--text-secondary)',
+              }}
+            >
+              Tracks ({song.parts.length})
+            </div>
+
+            {song.parts.map((part) => {
+              const displayedTake = activeTakeForPart(part.id);
+              const partTakes = takes.filter((t) => t.part_id === part.id);
+              const isMuted = effectiveMutedSet.has(part.id);
+              const isSolo = soloPartId === part.id;
+              const allowedToRecord = canRecordPart(part);
+
+              return (
+                <div
+                  key={part.id}
+                  className="h-28 px-3.5 py-2.5 border-b flex flex-col justify-between"
+                  style={{ borderColor: 'var(--border-subtle)' }}
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-sm truncate">{part.name}</span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => toggleMute(part.id)}
+                          title="Mute track"
+                          className={`w-6 h-6 rounded text-[11px] font-bold border cursor-pointer ${
+                            isMuted ? 'bg-red-600 text-white border-red-600' : ''
+                          }`}
+                          style={
+                            !isMuted
+                              ? {
+                                  backgroundColor: 'var(--bg-subtle)',
+                                  borderColor: 'var(--border-subtle)',
+                                  color: 'var(--text-primary)',
+                                }
+                              : undefined
+                          }
+                        >
+                          M
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSoloPartId(isSolo ? null : part.id)}
+                          title="Solo track"
+                          className={`w-6 h-6 rounded text-[11px] font-bold border cursor-pointer ${
+                            isSolo ? 'bg-amber-500 text-black border-amber-500' : ''
+                          }`}
+                          style={
+                            !isSolo
+                              ? {
+                                  backgroundColor: 'var(--bg-subtle)',
+                                  borderColor: 'var(--border-subtle)',
+                                  color: 'var(--text-primary)',
+                                }
+                              : undefined
+                          }
+                        >
+                          S
+                        </button>
+                      </div>
+                    </div>
+                    <div className="text-[11px] truncate mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                      {part.assigned_to ? part.assigned_to.full_name || part.assigned_to.email : 'Unassigned'}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-1.5">
+                    {partTakes.length > 0 ? (
+                      <select
+                        value={displayedTake?.id || ''}
+                        onChange={(e) =>
+                          setPreviewTakeByPart((prev) => ({ ...prev, [part.id]: e.target.value }))
+                        }
+                        className="flex-1 min-w-0 px-1.5 py-1 rounded border text-[11px]"
+                        style={{
+                          backgroundColor: 'var(--bg-subtle)',
+                          borderColor: 'var(--border-subtle)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        {partTakes.map((t, i) => (
+                          <option key={t.id} value={t.id}>
+                            Take #{i + 1} ({t.status})
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <span className="text-[11px] italic" style={{ color: 'var(--text-secondary)' }}>
+                        Empty lane
+                      </span>
+                    )}
+
+                    {allowedToRecord && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActivePartId(activePartId === part.id ? null : part.id);
+                          setCaptureStartBar(Math.max(1, Math.floor(playheadBarFloat)));
+                        }}
+                        className="px-2 py-1 rounded text-[11px] font-semibold cursor-pointer shrink-0"
+                        style={{ backgroundColor: 'var(--accent-primary)', color: 'var(--accent-text)' }}
+                      >
+                        + Take
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="relative flex-1 overflow-x-auto">
+            <div style={{ width: `${totalBars * PIXELS_PER_BAR}px` }} className="relative">
+              <div
+                onClick={handleRulerClick}
+                className="h-8 border-b flex cursor-pointer select-none"
+                style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-subtle)' }}
+              >
+                {Array.from({ length: totalBars }).map((_, idx) => (
+                  <div
+                    key={idx}
+                    style={{ width: `${PIXELS_PER_BAR}px`, borderColor: 'var(--border-subtle)' }}
+                    className="shrink-0 border-r px-1.5 flex items-center text-[10px] font-mono opacity-75"
+                  >
+                    {idx + 1}
+                  </div>
+                ))}
+              </div>
+
+              <div
+                style={{ left: `${playheadLeftPx}px` }}
+                className="absolute top-0 bottom-0 w-0.5 bg-red-500 z-20 pointer-events-none"
+              />
+
+              {song.parts.map((part) => {
+                const take = activeTakeForPart(part.id);
+                const leftPx = take ? (take.start_bar - 1) * PIXELS_PER_BAR : 0;
+                const widthPx = take
+                  ? Math.max(36, (take.duration_seconds / secondsPerBar) * PIXELS_PER_BAR)
+                  : 0;
+
+                return (
+                  <div
+                    key={part.id}
+                    className="h-28 border-b relative flex items-center"
+                    style={{
+                      borderColor: 'var(--border-subtle)',
+                      backgroundImage: `repeating-linear-gradient(to right, transparent 0px, transparent ${
+                        PIXELS_PER_BAR - 1
+                      }px, rgba(255,255,255,0.06) ${PIXELS_PER_BAR}px)`,
+                    }}
+                  >
+                    {take && (
+                      <div
+                        style={{ left: `${leftPx}px`, width: `${widthPx}px` }}
+                        className={`relative h-22 rounded-lg border px-2.5 py-1.5 flex flex-col justify-between overflow-hidden ${
+                          take.status === 'ACCEPTED'
+                            ? 'bg-emerald-950/80 border-emerald-500 text-emerald-100'
+                            : take.status === 'PROPOSED'
+                            ? 'bg-amber-950/80 border-amber-500 text-amber-100'
+                            : take.status === 'REJECTED' || take.status === 'PROCESSING_FAILED'
+                            ? 'bg-red-950/80 border-red-500 text-red-100'
+                            : 'bg-indigo-950/80 border-indigo-400 text-indigo-100'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 text-[10px] font-semibold truncate">
+                          <span className="truncate">
+                            Bar {take.start_bar} • {take.author.full_name || take.author.email}
+                          </span>
+                          <span className="uppercase shrink-0">{take.status}</span>
+                        </div>
+
+                        {take.status === 'PROCESSING' ? (
+                          <div className="flex items-center gap-1.5 text-xs text-indigo-300 my-auto">
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            <span>Transcoding &amp; generating waveform...</span>
+                          </div>
+                        ) : take.status === 'PROCESSING_FAILED' ? (
+                          <div className="text-[11px] text-red-300 truncate my-auto">
+                            {take.failure_reason || 'Audio processing failed.'}
+                          </div>
+                        ) : (
+                          <svg
+                            viewBox={'0 0 ' + Math.max(1, take.waveform_peaks.length) + ' 100'}
+                            preserveAspectRatio="none"
+                            className="w-full h-11"
+                          >
+                            {take.waveform_peaks.map((peak, idx) => {
+                              const barH = Math.max(4, Math.min(96, peak * 96));
+                              const y = (100 - barH) / 2;
+                              const barFill =
+                                take.status === 'ACCEPTED'
+                                  ? '#34d399'
+                                  : take.status === 'PROPOSED'
+                                  ? '#fbbf24'
+                                  : '#818cf8';
+                              return (
+                                <rect
+                                  key={idx}
+                                  x={idx}
+                                  y={y}
+                                  width={0.72}
+                                  height={barH}
+                                  rx={0.2}
+                                  fill={barFill}
+                                />
+                              );
+                            })}
+                          </svg>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+      {activePartId && (() => {
+        const part = song.parts.find((p) => p.id === activePartId);
+        if (!part) return null;
+        const myDraftTakes = takes.filter(
+          (t) => t.part_id === part.id && t.author.id === user?.id && t.status !== 'ACCEPTED'
+        );
+
+        return (
+          <div
+            className="p-5 border-t space-y-4"
+            style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-subtle)' }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold">Record or Upload Take — {part.name}</h3>
+                <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                  Choose the starting bar, then record live or upload an audio file (max 100 MB, 10 min).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (isRecording) stopPartRecording();
+                  setActivePartId(null);
+                }}
+                className="text-xs underline cursor-pointer"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                Close
+              </button>
+            </div>
+
+            <div
+              className="flex flex-wrap items-center gap-4 p-3.5 rounded-lg border"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border-subtle)',
+              }}
+            >
+              <div>
+                <label className="block text-[11px] font-semibold mb-1">Start Bar</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={999}
+                  disabled={isRecording}
+                  value={captureStartBar}
+                  onChange={(e) => setCaptureStartBar(Math.max(1, Number(e.target.value)))}
+                  className="w-24 px-2.5 py-1.5 rounded border text-xs"
+                  style={{
+                    backgroundColor: 'var(--bg-subtle)',
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--text-primary)',
+                  }}
+                />
+              </div>
+
+              <label className="flex items-center gap-2 text-xs cursor-pointer pt-4">
+                <input
+                  type="checkbox"
+                  disabled={isRecording}
+                  checked={monitorBacking}
+                  onChange={(e) => setMonitorBacking(e.target.checked)}
+                />
+                Play existing mix while recording
+              </label>
+
+              <div className="flex items-center gap-2 pt-3 ml-auto">
+                {!isRecording ? (
+                  <button
+                    type="button"
+                    disabled={uploadingPartId === part.id}
+                    onClick={() => startPartRecording(part)}
+                    className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-red-600 text-white text-xs font-semibold cursor-pointer hover:bg-red-500 disabled:opacity-50"
+                  >
+                    <Mic className="w-3.5 h-3.5" />
+                    Record Mic
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={stopPartRecording}
+                    className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-500 text-black text-xs font-semibold cursor-pointer hover:bg-amber-400"
+                  >
+                    <Square className="w-3.5 h-3.5" />
+                    Stop ({recordSeconds}s) • Level {micLevel}%
+                  </button>
+                )}
+
+                <label
+                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-semibold cursor-pointer hover:opacity-80"
+                  style={{
+                    backgroundColor: 'var(--bg-subtle)',
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--text-primary)',
+                  }}
+                >
+                  {uploadingPartId === part.id ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Upload className="w-3.5 h-3.5" />
+                  )}
+                  {uploadingPartId === part.id ? 'Uploading...' : 'Upload Audio File'}
+                  <input
+                    type="file"
+                    accept="audio/*"
+                    disabled={isRecording || uploadingPartId === part.id}
+                    onChange={(e) => handleFileSelect(part, e)}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {myDraftTakes.length > 0 && (
+              <div className="space-y-2">
+                <div className="text-xs font-semibold">Your Draft &amp; Submitted Takes on {part.name}</div>
+                {myDraftTakes.map((t) => (
+                  <div
+                    key={t.id}
+                    className="p-3 rounded-lg border flex flex-wrap items-center justify-between gap-3 text-xs"
+                    style={{
+                      backgroundColor: 'var(--bg-surface)',
+                      borderColor: 'var(--border-subtle)',
+                    }}
+                  >
+                    <div className="space-y-0.5">
+                      <div className="font-semibold flex items-center gap-2">
+                        <span>
+                          Bar {t.start_bar} • {t.duration_seconds.toFixed(1)}s
+                        </span>
+                        <span
+                          className="px-2 py-0.5 rounded text-[10px] uppercase border"
+                          style={{
+                            backgroundColor: 'var(--bg-subtle)',
+                            borderColor: 'var(--border-subtle)',
+                          }}
+                        >
+                          {t.status}
+                        </span>
+                      </div>
+                      {t.rejection_reason && <div className="text-red-400">Owner feedback: {t.rejection_reason}</div>}
+                      {t.failure_reason && <div className="text-red-400">{t.failure_reason}</div>}
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      {t.status === 'RECORDED' && !isOwner && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setProposingTakeId(t.id);
+                            setProposalNote('');
+                          }}
+                          className="flex items-center gap-1 px-3 py-1.5 rounded text-xs font-semibold cursor-pointer"
+                          style={{ backgroundColor: 'var(--accent-primary)', color: 'var(--accent-text)' }}
+                        >
+                          <Send className="w-3 h-3" />
+                          Propose to Owner
+                        </button>
+                      )}
+
+                      {t.status === 'RECORDED' && isOwner && (
+                        <button
+                          type="button"
+                          disabled={submittingAction}
+                          onClick={() => handleAcceptTake(t)}
+                          className="flex items-center gap-1 px-3 py-1.5 rounded bg-emerald-600 text-white text-xs font-semibold cursor-pointer hover:bg-emerald-500"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Publish to Song
+                        </button>
+                      )}
+
+                      {t.status === 'PROPOSED' && (
+                        <span className="flex items-center gap-1 text-amber-400 font-medium">
+                          <Clock className="w-3.5 h-3.5" />
+                          Awaiting Owner Review
+                        </span>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteTake(t.id)}
+                        title="Discard take"
+                        className="p-1.5 rounded border text-red-400 hover:bg-red-950/40 cursor-pointer"
+                        style={{ borderColor: 'var(--border-subtle)' }}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    {proposingTakeId === t.id && (
+                      <div className="w-full pt-2 border-t flex gap-2" style={{ borderColor: 'var(--border-subtle)' }}>
+                        <input
+                          type="text"
+                          placeholder="Optional note for the song owner..."
+                          value={proposalNote}
+                          onChange={(e) => setProposalNote(e.target.value)}
+                          className="flex-1 px-3 py-1.5 rounded border text-xs"
+                          style={{
+                            backgroundColor: 'var(--bg-subtle)',
+                            borderColor: 'var(--border-subtle)',
+                            color: 'var(--text-primary)',
+                          }}
+                        />
+                        <button
+                          type="button"
+                          disabled={submittingAction}
+                          onClick={() => handleProposeTake(t.id)}
+                          className="px-3 py-1.5 rounded text-xs font-semibold cursor-pointer"
+                          style={{ backgroundColor: 'var(--accent-primary)', color: 'var(--accent-text)' }}
+                        >
+                          Submit Proposal
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })()}
+    </div>
+  );
+}
+                      
+
+

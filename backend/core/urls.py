@@ -6,7 +6,7 @@ urlpatterns = [
     path("auth/dev-login/", views.DevLoginView.as_view(), name="dev-login"),
     path("auth/logout/", views.LogoutView.as_view(), name="logout"),
     path("auth/me/", views.MeView.as_view(), name="me"),
-    path('auth/google/', views.google_login, name='google-login'),
+    path("auth/google/", views.google_login, name="google-login"),
     path("songs/", views.SongListCreateView.as_view(), name="song-list-create"),
     path("songs/<uuid:song_id>/", views.SongDetailView.as_view(), name="song-detail"),
     path("songs/<uuid:song_id>/parts/", views.PartCreateView.as_view(), name="part-create"),
@@ -15,4 +15,22 @@ urlpatterns = [
     path("songs/<uuid:song_id>/invitations/", views.InvitationCreateView.as_view(), name="invite-create"),
     path("songs/<uuid:song_id>/invitations/<uuid:invite_id>/revoke/", views.InvitationRevokeView.as_view(), name="invite-revoke"),
     path("invitations/<uuid:token>/", views.InvitationInspectAcceptView.as_view(), name="invite-inspect-accept"),
+
+    # Takes & Versions
+    path("songs/<uuid:song_id>/takes/", views.SongTakesListView.as_view(), name="song-takes-list"),
+    path(
+        "songs/<uuid:song_id>/parts/<uuid:part_id>/takes/upload-init/",
+        views.TakeUploadInitView.as_view(),
+        name="take-upload-init",
+    ),
+    path(
+        "songs/<uuid:song_id>/takes/<uuid:take_id>/upload-complete/",
+        views.TakeUploadCompleteView.as_view(),
+        name="take-upload-complete",
+    ),
+    path("songs/<uuid:song_id>/takes/<uuid:take_id>/", views.TakeDetailView.as_view(), name="take-detail"),
+    path("songs/<uuid:song_id>/takes/<uuid:take_id>/propose/", views.TakeProposeView.as_view(), name="take-propose"),
+    path("songs/<uuid:song_id>/takes/<uuid:take_id>/accept/", views.TakeAcceptView.as_view(), name="take-accept"),
+    path("songs/<uuid:song_id>/takes/<uuid:take_id>/reject/", views.TakeRejectView.as_view(), name="take-reject"),
+    path("songs/<uuid:song_id>/versions/", views.SongVersionListView.as_view(), name="song-versions"),
 ]
