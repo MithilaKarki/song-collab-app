@@ -164,13 +164,14 @@ export function SongDetailPage() {
   }
 
   async function handleCopyInviteLink(inviteId: string, token: string) {
-    const inviteUrl = `${window.location.origin}/invites/${token}`;
+    const inviteUrl = `${window.location.origin}/invite/${token}`;
     await navigator.clipboard.writeText(inviteUrl);
     setCopiedInviteId(inviteId);
     window.setTimeout(() => {
       setCopiedInviteId((prev) => (prev === inviteId ? null : prev));
     }, 2000);
   }
+
 
   async function handleRevokeInvite(inviteId: string) {
     setActionError('');
