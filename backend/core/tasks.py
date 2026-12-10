@@ -48,35 +48,47 @@ def send_invitation_email_task(
     )
 
 
-def _extract_waveform_peaks(raw_pcm_path: str, num_peaks: int = 200) -> list[float]:
+WAVEFORM_TIERS = (256, 1024, 4096)  # samples per bucket at 48kHz (~5.3ms, ~21.3ms, ~85.3ms)
+
+
+def _extract_waveform_peaks(raw_pcm_path: str) -> dict[str, list[float]]:
+    """
+    Extracts 3-tier normalized peak envelopes (0.0 - 1.0) from 48kHz mono s16le PCM.
+    Tiers correspond to 256, 1024, and 4096 samples per bucket.
+    """
     file_size = os.path.getsize(raw_pcm_path)
-    total_samples = file_size // 2  # 16-bit signed PCM = 2 bytes per sample
+    total_samples = file_size // 2
     if total_samples <= 0:
-        return [0.0] * num_peaks
+        return {str(tier): [0.0] for tier in WAVEFORM_TIERS}
 
-    chunk_samples = max(1, total_samples // num_peaks)
-    chunk_bytes = chunk_samples * 2
-    peaks = []
-
+    samples = array.array("h")
     with open(raw_pcm_path, "rb") as f:
-        for _ in range(num_peaks):
-            raw_bytes = f.read(chunk_bytes)
-            if len(raw_bytes) < 2:
-                peaks.append(0.0)
-                continue
+        samples.frombytes(f.read(total_samples * 2))
 
-            # Trim trailing odd byte if present
-            if len(raw_bytes) % 2:
-                raw_bytes = raw_bytes[:-1]
+    # Compute finest tier (256 samples/bucket) directly from PCM
+    base_tier = WAVEFORM_TIERS[0]
+    base_peaks: list[float] = []
+    for start in range(0, len(samples), base_tier):
+        chunk = samples[start : start + base_tier]
+        if not chunk:
+            continue
+        peak = max(abs(min(chunk)), max(chunk)) / 32768.0
+        base_peaks.append(round(min(1.0, peak), 4))
 
-            samples = array.array("h")
-            samples.frombytes(raw_bytes)
+    if not base_peaks:
+        base_peaks = [0.0]
 
-            sum_sq = sum(s * s for s in samples)
-            rms = math.sqrt(sum_sq / len(samples)) / 32768.0
-            peaks.append(round(min(1.0, rms * 1.8), 4))
+    # Downsample coarser tiers (1024 = 4x256, 4096 = 16x256) by max-pooling
+    tiers: dict[str, list[float]] = {str(base_tier): base_peaks}
+    for tier in WAVEFORM_TIERS[1:]:
+        factor = tier // base_tier
+        pooled = [
+            max(base_peaks[i : i + factor])
+            for i in range(0, len(base_peaks), factor)
+        ]
+        tiers[str(tier)] = pooled or [0.0]
 
-    return peaks
+    return tiers
 @shared_task(acks_late=True)
 def process_take_audio(take_id: str):
     take = Take.objects.filter(id=take_id).first()
@@ -174,7 +186,7 @@ def process_take_audio(take_id: str):
                 "-ac",
                 "1",
                 "-ar",
-                "8000",
+                "48000",
                 "-f",
                 "s16le",
                 pcm_path,
@@ -186,7 +198,7 @@ def process_take_audio(take_id: str):
                 stderr=subprocess.PIPE,
                 timeout=120,
             )
-            peaks = _extract_waveform_peaks(pcm_path, num_peaks=200)
+            peaks = _extract_waveform_peaks(pcm_path)
 
             # 5. Upload processed .m4a to MinIO/S3
             processed_key = (

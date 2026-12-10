@@ -78,6 +78,12 @@ export type TakeStatus =
   | 'ACCEPTED'
   | 'REJECTED';
 
+
+export interface WaveformPeakTiers {
+  '256': number[];
+  '1024': number[];
+  '4096': number[];
+}
 export interface Take {
   id: string;
   song_id: string;
@@ -88,7 +94,7 @@ export interface Take {
   start_bar: number;
   duration_seconds: number;
   file_size_bytes: number;
-  waveform_peaks: number[];
+  waveform_peaks: WaveformPeakTiers | number[];
   proposal_note: string;
   rejection_reason: string;
   failure_reason: string;

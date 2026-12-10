@@ -56,6 +56,9 @@ export class MultiTrackAudioEngine {
   private startOffsetSec = 0;
   private tempo = 120;
   private timeSignature = '4/4';
+  private loopRangeSec: { startSec: number; endSec: number } | null = null;
+  private loopTimerId: number | null = null;
+  private endedTimerId: number | null = null;
 
   private ensureContext(): AudioContext {
     if (!this.ctx || this.ctx.state === 'closed') {
@@ -86,14 +89,34 @@ export class MultiTrackAudioEngine {
     if (!this.isPlaying || !this.ctx) {
       return this.startOffsetSec;
     }
-    return this.startOffsetSec + Math.max(0, this.ctx.currentTime - this.startedAtCtxTime);
+    const rawSec = this.startOffsetSec + Math.max(0, this.ctx.currentTime - this.startedAtCtxTime);
+    if (this.loopRangeSec && this.loopRangeSec.endSec > this.loopRangeSec.startSec) {
+      const { startSec, endSec } = this.loopRangeSec;
+      const loopLen = endSec - startSec;
+      if (rawSec >= startSec) {
+        return startSec + ((rawSec - startSec) % loopLen);
+      }
+    }
+    return rawSec;
   }
 
   getPlaying(): boolean {
     return this.isPlaying;
   }
 
+  private clearTimers() {
+    if (this.loopTimerId !== null) {
+      window.clearTimeout(this.loopTimerId);
+      this.loopTimerId = null;
+    }
+    if (this.endedTimerId !== null) {
+      window.clearTimeout(this.endedTimerId);
+      this.endedTimerId = null;
+    }
+  }
+
   stop(resetToSec?: number) {
+    this.clearTimers();
     for (const node of this.activeNodes) {
       try {
         node.source.stop();
@@ -120,16 +143,71 @@ export class MultiTrackAudioEngine {
     }
   }
 
+  private scheduleSegment(
+    ctx: AudioContext,
+    loaded: { track: TrackScheduleItem; buffer: AudioBuffer }[],
+    anchorCtxTime: number,
+    fromTimelineSec: number,
+    toTimelineSec?: number
+  ): number {
+    let maxEndTimelineSec = fromTimelineSec;
+
+    for (const { track, buffer } of loaded) {
+      const trackStartSec = barToSeconds(track.startBar, this.tempo, this.timeSignature);
+      const trackEndSec = trackStartSec + buffer.duration;
+      if (trackEndSec > maxEndTimelineSec) {
+        maxEndTimelineSec = trackEndSec;
+      }
+
+      if (fromTimelineSec >= trackEndSec) continue;
+      if (toTimelineSec !== undefined && toTimelineSec <= trackStartSec) continue;
+
+      const effectiveEndSec =
+        toTimelineSec !== undefined ? Math.min(trackEndSec, toTimelineSec) : trackEndSec;
+      if (effectiveEndSec <= fromTimelineSec) continue;
+
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+
+      const gain = ctx.createGain();
+      gain.gain.value = track.muted ? 0 : 1;
+
+      source.connect(gain);
+      gain.connect(ctx.destination);
+
+      if (fromTimelineSec <= trackStartSec) {
+        const delay = trackStartSec - fromTimelineSec;
+        const playDur = effectiveEndSec - trackStartSec;
+        source.start(anchorCtxTime + delay, 0, playDur);
+      } else {
+        const bufferOffset = fromTimelineSec - trackStartSec;
+        const playDur = effectiveEndSec - fromTimelineSec;
+        source.start(anchorCtxTime, bufferOffset, playDur);
+      }
+
+      source.onended = () => {
+        this.activeNodes = this.activeNodes.filter((n) => n.source !== source);
+      };
+
+      this.activeNodes.push({ source, gain, partId: track.partId });
+    }
+
+    return maxEndTimelineSec;
+  }
+
   async play(
     tracks: TrackScheduleItem[],
     offsetSec: number,
     tempo: number,
     timeSignature: string,
-    onEnded?: () => void
+    onEnded?: () => void,
+    loopRangeSec: { startSec: number; endSec: number } | null = null
   ) {
     this.stop();
     this.tempo = tempo;
     this.timeSignature = timeSignature;
+    this.loopRangeSec =
+      loopRangeSec && loopRangeSec.endSec > loopRangeSec.startSec ? loopRangeSec : null;
 
     const playable = tracks.filter((t) => Boolean(t.audioUrl));
     if (playable.length === 0) {
@@ -148,43 +226,48 @@ export class MultiTrackAudioEngine {
     );
 
     const scheduleAnchor = ctx.currentTime + 0.05;
-    let maxEndTimelineSec = offsetSec;
 
-    for (const { track, buffer } of loaded) {
-      const trackStartSec = barToSeconds(track.startBar, this.tempo, this.timeSignature);
-      const trackEndSec = trackStartSec + buffer.duration;
-      if (trackEndSec > maxEndTimelineSec) {
-        maxEndTimelineSec = trackEndSec;
-      }
+    if (this.loopRangeSec) {
+      const { startSec: loopStart, endSec: loopEnd } = this.loopRangeSec;
+      const loopLen = loopEnd - loopStart;
+      const effectiveOffset =
+        offsetSec >= loopStart && offsetSec < loopEnd ? offsetSec : loopStart;
 
-      if (offsetSec >= trackEndSec) continue;
+      const firstPassDur = loopEnd - effectiveOffset;
+      this.scheduleSegment(ctx, loaded, scheduleAnchor, effectiveOffset, loopEnd);
 
-      const source = ctx.createBufferSource();
-      source.buffer = buffer;
+      let nextBoundaryCtxTime = scheduleAnchor + firstPassDur;
+      this.scheduleSegment(ctx, loaded, nextBoundaryCtxTime, loopStart, loopEnd);
+      nextBoundaryCtxTime += loopLen;
 
-      const gain = ctx.createGain();
-      gain.gain.value = track.muted ? 0 : 1;
+      this.startedAtCtxTime = scheduleAnchor;
+      this.startOffsetSec = effectiveOffset;
+      this.isPlaying = true;
 
-      source.connect(gain);
-      gain.connect(ctx.destination);
-
-      if (offsetSec <= trackStartSec) {
-        const delay = trackStartSec - offsetSec;
-        source.start(scheduleAnchor + delay, 0);
-      } else {
-        const bufferOffset = offsetSec - trackStartSec;
-        source.start(scheduleAnchor, bufferOffset);
-      }
-
-      this.activeNodes.push({ source, gain, partId: track.partId });
+      const scheduleLookahead = () => {
+        if (!this.isPlaying || !this.ctx || !this.loopRangeSec) return;
+        while (nextBoundaryCtxTime < this.ctx.currentTime + loopLen + 0.25) {
+          this.scheduleSegment(this.ctx, loaded, nextBoundaryCtxTime, loopStart, loopEnd);
+          nextBoundaryCtxTime += loopLen;
+        }
+        const msUntilNextCheck = Math.max(40, Math.min(250, (loopLen * 1000) / 3));
+        this.loopTimerId = window.setTimeout(scheduleLookahead, msUntilNextCheck);
+      };
+      this.loopTimerId = window.setTimeout(
+        scheduleLookahead,
+        Math.max(40, Math.min(250, (firstPassDur * 1000) / 2))
+      );
+      return;
     }
+
+    const maxEndTimelineSec = this.scheduleSegment(ctx, loaded, scheduleAnchor, offsetSec);
 
     this.startedAtCtxTime = scheduleAnchor;
     this.startOffsetSec = offsetSec;
     this.isPlaying = true;
 
     const totalRemainingMs = Math.max(0, (maxEndTimelineSec - offsetSec) * 1000) + 120;
-    window.setTimeout(() => {
+    this.endedTimerId = window.setTimeout(() => {
       if (this.isPlaying && this.getCurrentTime() >= maxEndTimelineSec - 0.05) {
         this.stop(0);
         onEnded?.();
