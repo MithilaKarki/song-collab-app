@@ -58,9 +58,10 @@ class ConfigView(APIView):
     permission_classes = [AllowAny]
 
     def get(self, request):
-        get_token(request)
+        csrf_token = get_token(request)
         return Response(
             {
+                "csrf_token": csrf_token,
                 "max_parts_per_song": settings.SONGSYNC_CONFIG["MAX_PARTS_PER_SONG"],
                 "invite_expiry_days": settings.SONGSYNC_CONFIG["INVITE_EXPIRY_DAYS"],
                 "bpm_min": settings.SONGSYNC_CONFIG["BPM_MIN"],

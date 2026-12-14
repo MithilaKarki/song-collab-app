@@ -13,6 +13,8 @@ export class ApiError extends Error {
   }
 }
 
+let memoryCsrfToken: string | null = null;
+
 function getCookie(name: string): string | null {
   const match = document.cookie.match(new RegExp('(^| )' + name + '=([^;]+)'));
   return match ? decodeURIComponent(match[2]) : null;
@@ -26,7 +28,7 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
   };
 
   if (['POST', 'PATCH', 'PUT', 'DELETE'].includes(method)) {
-    const csrfToken = getCookie('csrftoken');
+    const csrfToken = memoryCsrfToken || getCookie('csrftoken');
     if (csrfToken) {
       headers['X-CSRFToken'] = csrfToken;
     }
@@ -43,6 +45,9 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
   }
 
   const data = await response.json().catch(() => ({}));
+  if (data && typeof data === 'object' && 'csrf_token' in data && typeof data.csrf_token === 'string') {
+    memoryCsrfToken = data.csrf_token;
+  }
 
   if (!response.ok) {
     const err = data?.error;
