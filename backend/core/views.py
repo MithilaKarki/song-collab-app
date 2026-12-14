@@ -211,10 +211,33 @@ class SongListCreateView(APIView):
         owned = [s for s in songs if s.owner_id == request.user.id]
         collaborating = [s for s in songs if s.owner_id != request.user.id]
 
+        pending_invites = (
+            Invitation.objects.filter(
+                email__iexact=request.user.email.strip(),
+                status=Invitation.Status.PENDING,
+                expires_at__gt=timezone.now(),
+            )
+            .select_related("song", "invited_by")
+            .order_by("-created_at")
+        )
+        pending_invitations_data = [
+            {
+                "id": str(inv.id),
+                "token": str(inv.token),
+                "song_id": str(inv.song_id),
+                "song_title": inv.song.title,
+                "role": inv.role,
+                "invited_by_name": inv.invited_by.full_name or inv.invited_by.email,
+                "expires_at": inv.expires_at,
+            }
+            for inv in pending_invites
+        ]
+
         return Response(
             {
                 "owned": SongListSerializer(owned, many=True).data,
                 "collaborating": SongListSerializer(collaborating, many=True).data,
+                "pending_invitations": pending_invitations_data,
             }
         )
 
