@@ -648,6 +648,36 @@ class TakeUploadInitView(APIView):
         )
 
 
+class TakeUploadProxyView(APIView):
+    """
+    POST /api/songs/<song_id>/takes/<take_id>/upload-proxy/
+    Relays multipart audio upload through Django -> S3 so browser CORS on S3
+    never blocks recordings or file uploads.
+    """
+    permission_classes = [IsAuthenticated, IsSongMember]
+
+    def post(self, request, song_id, take_id):
+        take = get_object_or_404(Take, id=take_id, song_id=song_id)
+        if take.author_id != request.user.id:
+            return Response(
+                {"detail": "Only the take author can upload audio for this take."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        uploaded = request.FILES.get("file")
+        if not uploaded:
+            return Response({"detail": "No audio file provided."}, status=status.HTTP_400_BAD_REQUEST)
+
+        from .storage import get_s3_client
+        s3 = get_s3_client()
+        s3.put_object(
+            Bucket=settings.AWS_STORAGE_BUCKET_NAME,
+            Key=take.raw_s3_key,
+            Body=uploaded.read(),
+            ContentType=uploaded.content_type or "application/octet-stream",
+        )
+        return Response({"status": "uploaded"}, status=status.HTTP_200_OK)
+
+
 class TakeUploadCompleteView(APIView):
     """
     POST /api/songs/<song_id>/takes/<take_id>/upload-complete/

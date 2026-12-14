@@ -24,6 +24,11 @@ urlpatterns = [
         name="take-upload-init",
     ),
     path(
+        "songs/<uuid:song_id>/takes/<uuid:take_id>/upload-proxy/",
+        views.TakeUploadProxyView.as_view(),
+        name="take-upload-proxy",
+    ),
+    path(
         "songs/<uuid:song_id>/takes/<uuid:take_id>/upload-complete/",
         views.TakeUploadCompleteView.as_view(),
         name="take-upload-complete",

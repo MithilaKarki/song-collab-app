@@ -347,20 +347,12 @@ export async function uploadTakeFile(
     );
 
     onProgress?.(35);
-    const s3Response = await fetch(init.upload_url, {
-      method: 'PUT',
-      headers: {
-        'Content-Type': contentType,
-        ...(init.required_headers || {}),
-      },
-      body: fileOrBlob,
+    const formData = new FormData();
+    formData.append('file', fileOrBlob, filename);
+    await apiFetch(`/songs/${songId}/takes/${init.take.id}/upload-proxy/`, {
+      method: 'POST',
+      body: formData,
     });
-
-    if (!s3Response.ok) {
-      const err = new Error(`Direct audio storage upload failed (${s3Response.status}).`) as Error & { status?: number };
-      err.status = s3Response.status;
-      throw err;
-    }
 
     onProgress?.(85);
     return init;
