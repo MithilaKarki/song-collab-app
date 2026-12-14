@@ -143,7 +143,15 @@ export function NotificationBell() {
                   {n.body && <p className="mt-1 text-[11px] text-[#8E95A5] line-clamp-2">{n.body}</p>}
                   <div className="mt-2 flex items-center justify-between text-[10px] text-[#7D8596]">
                     <span>{new Date(n.created_at).toLocaleString()}</span>
-                    {n.song_id && (
+                    {(n as NotificationItem & { invite_token?: string }).invite_token ? (
+                      <Link
+                        to={`/invite/${(n as NotificationItem & { invite_token?: string }).invite_token}`}
+                        onClick={() => setOpen(false)}
+                        className="text-amber-400 font-semibold hover:underline"
+                      >
+                        Accept Invite →
+                      </Link>
+                    ) : n.song_id ? (
                       <Link
                         to={`/songs/${n.song_id}`}
                         onClick={() => handleMarkOneRead(n.id)}
@@ -151,7 +159,7 @@ export function NotificationBell() {
                       >
                         Open Song →
                       </Link>
-                    )}
+                    ) : null}
                   </div>
                 </div>
               ))

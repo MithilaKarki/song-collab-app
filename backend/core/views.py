@@ -1081,8 +1081,37 @@ class NotificationListView(APIView):
     def get(self, request):
         from .models import Notification
         from .serializers import NotificationSerializer
+        pending_invites = (
+            Invitation.objects.filter(
+                email__iexact=request.user.email.strip(),
+                status=Invitation.Status.PENDING,
+                expires_at__gt=timezone.now(),
+            )
+            .select_related("song", "invited_by")
+            .order_by("-created_at")
+        )
+        invite_items = [
+            {
+                "id": f"invite-{inv.id}",
+                "kind": "INVITATION_RECEIVED",
+                "title": f"Studio Invite: {inv.song.title}",
+                "body": f"{inv.invited_by.full_name or inv.invited_by.email} invited you as {inv.role}.",
+                "song_id": str(inv.song_id),
+                "invite_token": str(inv.token),
+                "take_id": None,
+                "is_read": False,
+                "created_at": inv.created_at,
+            }
+            for inv in pending_invites
+        ]
         qs = Notification.objects.filter(recipient=request.user).select_related("actor", "song")
-        return Response({"unread_count": qs.filter(is_read=False).count(), "notifications": NotificationSerializer(qs[:40], many=True).data})
+        serialized = NotificationSerializer(qs[:40], many=True).data
+        return Response(
+            {
+                "unread_count": qs.filter(is_read=False).count() + len(invite_items),
+                "notifications": invite_items + serialized,
+            }
+        )
 
 
 class NotificationMarkReadView(APIView):
