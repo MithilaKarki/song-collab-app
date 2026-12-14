@@ -138,3 +138,10 @@ MAX_TAKE_BYTES = 100 * 1024 * 1024  # 100 MB limit per client spec
 MAX_TAKE_SECONDS = 600              # 10 minutes limit per client spec
 
 
+
+
+# Ensure production Vercel domain is always permitted
+if "https://song-collab-app.vercel.app" not in CORS_ALLOWED_ORIGINS:
+    CORS_ALLOWED_ORIGINS.append("https://song-collab-app.vercel.app")
+if "https://song-collab-app.vercel.app" not in CSRF_TRUSTED_ORIGINS:
+    CSRF_TRUSTED_ORIGINS.append("https://song-collab-app.vercel.app")
