@@ -141,6 +141,7 @@ export function LoginPage() {
           )}
         </div>
 
+        {import.meta.env.DEV && (
         <details className="pt-4 border-t border-white/[0.08]">
           <summary className="text-xs cursor-pointer select-none text-[#8E95A5] hover:text-[#D1D5DF]">
             Local Dev Quick-Login Presets
@@ -200,6 +201,7 @@ export function LoginPage() {
             </form>
           </div>
         </details>
+        )}
       </div>
     </div>
   );
