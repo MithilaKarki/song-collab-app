@@ -8,6 +8,7 @@ import {
   Music2,
   Search,
   SlidersHorizontal,
+  Trash2,
   Users,
   X,
 } from 'lucide-react';
@@ -50,6 +51,22 @@ export function DashboardPage() {
   const [musicalKey, setMusicalKey] = useState('UNSPECIFIED');
   const [creating, setCreating] = useState(false);
   const [formError, setFormError] = useState('');
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  async function handleDeleteSong(e: React.MouseEvent, song: SongSummary) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!window.confirm(`Delete "${song.title}" permanently?`)) return;
+    setDeletingId(song.id);
+    try {
+      await apiFetch(`/songs/${song.id}/`, { method: 'DELETE' });
+      setOwned((prev) => prev.filter((item) => item.id !== song.id));
+    } catch (err: unknown) {
+      setError(err instanceof ApiError ? err.message : 'Failed to delete song.');
+    } finally {
+      setDeletingId(null);
+    }
+  }
 
   useEffect(() => {
     if (searchParams.get('new') === '1') {
@@ -143,7 +160,21 @@ export function DashboardPage() {
             <h3 className="font-display text-lg font-semibold text-[#F4F5F7] group-hover:text-amber-300 transition-colors truncate">
               {song.title}
             </h3>
-            <span className="text-xs font-medium text-[#8E95A5] shrink-0 pt-0.5">{roleLabel}</span>
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="text-xs font-medium text-[#8E95A5] pt-0.5">{roleLabel}</span>
+              {roleLabel === 'Owner' && (
+                <button
+                  type="button"
+                  title="Delete song"
+                  aria-label={`Delete ${song.title}`}
+                  disabled={deletingId === song.id}
+                  onClick={(e) => handleDeleteSong(e, song)}
+                  className="p-1 rounded-md text-[#6D7485] hover:text-red-400 hover:bg-red-500/10 transition-colors cursor-pointer disabled:opacity-40"
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
           </div>
 
           <p className="mt-1.5 font-mono text-xs text-[#8E95A5] tabular-nums">

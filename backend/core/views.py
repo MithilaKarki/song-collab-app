@@ -274,6 +274,11 @@ class SongDetailView(APIView):
         serializer.save()
         return Response(serializer.data)
 
+    def delete(self, request, song_id):
+        song = request.song_membership.song
+        song.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
 
 class PartCreateView(APIView):
     permission_classes = [IsAuthenticated, IsSongOwner]
