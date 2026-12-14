@@ -5,6 +5,7 @@ export interface User {
   email: string;
   full_name: string;
   avatar_url: string;
+  email_notifications_enabled?: boolean;
 }
 
 export interface SelectOption {
@@ -75,6 +76,7 @@ export type TakeStatus =
   | 'RECORDED'
   | 'PROCESSING_FAILED'
   | 'PROPOSED'
+  | 'UNDER_REVIEW'
   | 'ACCEPTED'
   | 'REJECTED';
 
@@ -92,6 +94,9 @@ export interface Take {
   author: User;
   status: TakeStatus;
   start_bar: number;
+  start_offset_ms?: number;
+  trim_start_ms?: number;
+  trim_end_ms?: number | null;
   duration_seconds: number;
   file_size_bytes: number;
   waveform_peaks: WaveformPeakTiers | number[];
@@ -114,6 +119,7 @@ export interface SongVersion {
   version_number: number;
   created_by: User | null;
   accepted_take_id: string | null;
+  restored_from_version?: number | null;
   part_takes: Record<string, string>;
   created_at: string;
 }
@@ -121,4 +127,54 @@ export interface SongVersion {
 export interface SongVersionsResponse {
   current_version_number: number;
   versions: SongVersion[];
+}
+
+
+export interface TakeCommentReply {
+  id: string;
+  comment_id: string;
+  author: User;
+  body: string;
+  created_at: string;
+}
+
+export interface TakeComment {
+  id: string;
+  song_id: string;
+  take_id: string;
+  author: User;
+  timestamp_ms: number;
+  body: string;
+  is_resolved: boolean;
+  resolved_by: User | null;
+  resolved_at: string | null;
+  replies: TakeCommentReply[];
+  created_at: string;
+}
+
+export interface NotificationItem {
+  id: string;
+  kind: string;
+  title: string;
+  body: string;
+  song_id: string | null;
+  song_title: string | null;
+  take_id: string | null;
+  actor: User | null;
+  is_read: boolean;
+  created_at: string;
+}
+
+export interface GuideMixRender {
+  id: string;
+  song_id: string;
+  version_number: number;
+  status: 'PROCESSING' | 'READY' | 'FAILED';
+  duration_seconds: number;
+  file_size_bytes: number;
+  failure_reason: string;
+  audio_url: string | null;
+  requested_by: User | null;
+  created_at: string;
+  completed_at: string | null;
 }

@@ -17,6 +17,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { Sprint3StudioPanel } from './Sprint3StudioPanel';
 import { ApiError, apiFetch } from '../lib/api';
 import {
   MultiTrackAudioEngine,
@@ -32,7 +33,6 @@ interface StudioTimelineProps {
   song: SongDetail;
 }
 
-const PIXELS_PER_BAR = 44;
 const SAMPLE_RATE = 48000;
 
 function getWaveformPeaksForWidth(
@@ -123,6 +123,10 @@ export function StudioTimeline({ song }: StudioTimelineProps) {
   const [soloPartId, setSoloPartId] = useState<string | null>(null);
   const [previewTakeByPart, setPreviewTakeByPart] = useState<Record<string, string>>({});
   const [activePartId, setActivePartId] = useState<string | null>(null);
+  const [pixelsPerBar, setPixelsPerBar] = useState<number>(42);
+  const PIXELS_PER_BAR = pixelsPerBar;
+  const [captureOffsetMs, setCaptureOffsetMs] = useState<number>(0);
+  const [audioNeedsUnlock, setAudioNeedsUnlock] = useState<boolean>(false);
   const [captureStartBar, setCaptureStartBar] = useState(1);
   const [loopEnabled, setLoopEnabled] = useState(false);
   const [loopStartBar, setLoopStartBar] = useState(1);
@@ -140,6 +144,7 @@ export function StudioTimeline({ song }: StudioTimelineProps) {
   const [micLevel, setMicLevel] = useState(0);
   const [liveWaveformPeaks, setLiveWaveformPeaks] = useState<number[]>([]);
   const [uploadingPartId, setUploadingPartId] = useState<string | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<number>(0);
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -283,6 +288,9 @@ export function StudioTimeline({ song }: StudioTimelineProps) {
           partId: part.id,
           audioUrl: take.audio_url,
           startBar: take.start_bar,
+          startOffsetMs: take.start_offset_ms ?? 0,
+          trimStartMs: take.trim_start_ms ?? 0,
+          trimEndMs: take.trim_end_ms ?? null,
           muted: effectiveMutedSet.has(part.id),
         };
       })
@@ -381,6 +389,26 @@ export function StudioTimeline({ song }: StudioTimelineProps) {
       return next;
     });
   }
+
+  const [trackVolumes, setTrackVolumes] = useState<Record<string, number>>({});
+
+  function getTrackVolume(partId: string): number {
+    return trackVolumes[partId] ?? 1;
+  }
+
+  function handleVolumeChange(partId: string, value: number) {
+    const clamped = Math.max(0, Math.min(1, value));
+    setTrackVolumes((prev) => ({ ...prev, [partId]: clamped }));
+    engineRef.current?.setTrackVolume?.(partId, effectiveMutedSet.has(partId) ? 0 : clamped);
+  }
+
+  useEffect(() => {
+    song.parts.forEach((part) => {
+      const vol = effectiveMutedSet.has(part.id) ? 0 : getTrackVolume(part.id);
+      engineRef.current?.setTrackVolume?.(part.id, vol);
+    });
+  }, [effectiveMutedSet, trackVolumes, song.parts]);
+
 
   function canRecordPart(part: Part): boolean {
     if (isListener) return false;
@@ -519,13 +547,15 @@ export function StudioTimeline({ song }: StudioTimelineProps) {
 
         if (blob.size === 0) return;
         setUploadingPartId(part.id);
+        setUploadProgress(0);
         try {
           const created = await uploadTakeFile(
             song.id,
             part.id,
             blob,
             `${part.name.toLowerCase().replace(/\s+/g, '_')}_take${ext}`,
-            captureStartBar
+            captureStartBar,
+            setUploadProgress
           );
           setPreviewTakeByPart((prev) => ({ ...prev, [part.id]: created.id }));
           await loadStudioData();
@@ -589,6 +619,66 @@ export function StudioTimeline({ song }: StudioTimelineProps) {
       cleanupMic();
     }
   }
+  async function handleUnlockAudio() {
+    if (!engineRef.current) return;
+    const ok = await engineRef.current.unlockAudio();
+    if (ok) {
+      setAudioNeedsUnlock(false);
+    }
+  }
+
+  async function handleNudgeTake(take: Take, deltaMs: number) {
+    const nextMs = Math.max(-5000, Math.min(5000, (take.start_offset_ms ?? 0) + deltaMs));
+    try {
+      const res = await apiFetch<{ take: Take }>(`/songs/${song.id}/takes/${take.id}/`, {
+        method: "PATCH",
+        body: JSON.stringify({ start_offset_ms: nextMs }),
+      });
+      setTakes((prev) => prev.map((t) => (t.id === take.id ? res.take : t)));
+    } catch (err) {
+      setStudioError(err instanceof Error ? err.message : "Failed to nudge take timing");
+    }
+  }
+
+  async function handleTrimTake(take: Take, edge: 'start' | 'end', deltaMs: number) {
+    const maxMs = Math.round((take.duration_seconds || 0) * 1000);
+    const curStart = take.trim_start_ms ?? 0;
+    const curEnd = take.trim_end_ms ?? maxMs;
+    const nextStart = edge === 'start' ? Math.max(0, Math.min(curEnd - 150, curStart + deltaMs)) : curStart;
+    const nextEnd = edge === 'end' ? Math.max(curStart + 150, Math.min(maxMs, curEnd + deltaMs)) : curEnd;
+    try {
+      const res = await apiFetch<{ take: Take }>(`/songs/${song.id}/takes/${take.id}/trim/`, {
+        method: 'PATCH',
+        body: JSON.stringify({ trim_start_ms: nextStart, trim_end_ms: nextEnd }),
+      });
+      setTakes((prev) => prev.map((t) => (t.id === take.id ? res.take : t)));
+    } catch (err) {
+      setStudioError(err instanceof Error ? err.message : 'Failed to trim take');
+    }
+  }
+
+  async function handleSplitTakeAtPlayhead(take: Take) {
+    const maxMs = Math.round((take.duration_seconds || 0) * 1000);
+    const curStart = take.trim_start_ms ?? 0;
+    const curEnd = take.trim_end_ms ?? maxMs;
+    const takeStartSec = barToSeconds(take.start_bar, song.tempo, song.time_signature) + (take.start_offset_ms ?? 0) / 1000;
+    const splitAtMs = Math.round(curStart + (playheadSec - takeStartSec) * 1000);
+    if (splitAtMs <= curStart + 150 || splitAtMs >= curEnd - 150) {
+      setStudioError('Place the playhead inside the clip (at least 0.15s from edges) to split.');
+      return;
+    }
+    try {
+      const res = await apiFetch<{ first_take: Take; second_take: Take }>(`/songs/${song.id}/takes/${take.id}/split/`, {
+        method: 'POST',
+        body: JSON.stringify({ split_at_ms: splitAtMs }),
+      });
+      setTakes((prev) => [res.second_take, ...prev.map((t) => (t.id === take.id ? res.first_take : t))]);
+      setStudioError('');
+    } catch (err) {
+      setStudioError(err instanceof Error ? err.message : 'Failed to split take');
+    }
+  }
+
   async function handleFileSelect(part: Part, e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -596,8 +686,9 @@ export function StudioTimeline({ song }: StudioTimelineProps) {
 
     setStudioError('');
     setUploadingPartId(part.id);
+    setUploadProgress(0);
     try {
-      const created = await uploadTakeFile(song.id, part.id, file, file.name, captureStartBar);
+      const created = await uploadTakeFile(song.id, part.id, file, file.name, captureStartBar, setUploadProgress);
       setPreviewTakeByPart((prev) => ({ ...prev, [part.id]: created.id }));
       await loadStudioData();
     } catch (err) {
@@ -625,6 +716,18 @@ export function StudioTimeline({ song }: StudioTimelineProps) {
     }
   }
 
+  async function handleMarkUnderReview(take: Take) {
+    setSubmittingAction(true); setStudioError('');
+    try { await apiFetch(`/songs/${song.id}/takes/${take.id}/under-review/`, { method: 'POST' }); await loadStudioData(); }
+    catch (err) { setStudioError(err instanceof ApiError ? err.message : 'Failed to mark under review.'); }
+    finally { setSubmittingAction(false); }
+  }
+  async function handleRestoreVersion(versionId: string, verNum: number) {
+    setSubmittingAction(true); setStudioError('');
+    try { await apiFetch(`/songs/${song.id}/versions/${versionId}/restore/`, { method: 'POST' }); await loadStudioData(); alert(`Restored v${verNum} as active mix!`); }
+    catch (err) { setStudioError(err instanceof ApiError ? err.message : 'Failed to restore version.'); }
+    finally { setSubmittingAction(false); }
+  }
   async function handleAcceptTake(take: Take) {
     setSubmittingAction(true);
     setStudioError('');
@@ -679,7 +782,7 @@ export function StudioTimeline({ song }: StudioTimelineProps) {
     }
   }
 
-  const proposedQueue = useMemo(() => takes.filter((t) => t.status === 'PROPOSED'), [takes]);
+  const proposedQueue = useMemo(() => takes.filter((t) => t.status === 'PROPOSED' || t.status === 'UNDER_REVIEW'), [takes]);
   const playheadBarFloat = secondsToBarFloat(playheadSec, song.tempo, song.time_signature);
   const playheadLeftPx = Math.max(0, (playheadBarFloat - 1) * PIXELS_PER_BAR);
   return (
@@ -811,6 +914,28 @@ export function StudioTimeline({ song }: StudioTimelineProps) {
           Click {metronomeEnabled ? 'On' : 'Off'}
         </button>
 
+        <div className="flex items-center gap-1 px-2 py-1 rounded-lg border text-xs" style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}>
+          <button
+            type="button"
+            onClick={() => setPixelsPerBar((p) => Math.max(14, Math.round(p * 0.7)))}
+            title="Zoom out waveform"
+            className="px-1.5 py-0.5 rounded hover:bg-white/10 font-mono font-bold cursor-pointer"
+          >
+            -
+          </button>
+          <span className="font-mono text-[11px] opacity-80 px-1" title="Active waveform peak resolution">
+            {`${PIXELS_PER_BAR >= 96 ? 256 : PIXELS_PER_BAR >= 36 ? 1024 : 4096} smp/px`}
+          </span>
+          <button
+            type="button"
+            onClick={() => setPixelsPerBar((p) => Math.min(180, Math.round(p * 1.4)))}
+            title="Zoom in waveform"
+            className="px-1.5 py-0.5 rounded hover:bg-white/10 font-mono font-bold cursor-pointer"
+          >
+            +
+          </button>
+        </div>
+
         <button
           type="button"
           onClick={() => setShowVersions((v) => !v)}
@@ -825,6 +950,21 @@ export function StudioTimeline({ song }: StudioTimelineProps) {
           Version {currentVersionNum > 0 ? `v${currentVersionNum}` : 'Draft (0)'}
         </button>
       </div>
+
+      {audioNeedsUnlock && (
+        <div className="px-5 py-2.5 bg-amber-500/15 border-b border-amber-500/40 flex items-center justify-between gap-3 text-xs">
+          <span className="text-amber-200 font-medium">
+            Browser audio output is suspended (Safari autoplay policy).
+          </span>
+          <button
+            type="button"
+            onClick={handleUnlockAudio}
+            className="px-3 py-1.5 rounded-lg bg-amber-500 text-black font-semibold hover:bg-amber-400 cursor-pointer"
+          >
+            Tap to enable audio
+          </button>
+        </div>
+      )}
 
       {showVersions && (
         <div
@@ -848,15 +988,14 @@ export function StudioTimeline({ song }: StudioTimelineProps) {
                   }}
                 >
                   <div>
-                    <span className="font-bold">v{v.version_number}</span>{' '}
+                    <span className="font-bold">v{v.version_number}</span>{' '}{v.restored_from_version && <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] mr-1">restored from v{v.restored_from_version}</span>}
                     <span style={{ color: 'var(--text-secondary)' }}>
                       • {Object.keys(v.part_takes).length} active part(s) • approved by{' '}
                       {v.created_by?.full_name || v.created_by?.email || 'Owner'}
                     </span>
                   </div>
                   <span style={{ color: 'var(--text-secondary)' }}>
-                    {new Date(v.created_at).toLocaleString()}
-                  </span>
+                    {new Date(v.created_at).toLocaleString()}</span>{isOwner && v.version_number !== currentVersionNum && <button type="button" disabled={submittingAction} onClick={() => handleRestoreVersion(v.id, v.version_number)} className="ml-2 px-2 py-0.5 rounded border text-[11px] hover:bg-white/10 cursor-pointer" style={{ borderColor: 'var(--border-subtle)' }}>Restore</button>}
                 </div>
               ))}
             </div>
@@ -916,10 +1055,8 @@ export function StudioTimeline({ song }: StudioTimelineProps) {
                   >
                     Audition in Mix
                   </button>
-                  <button
-                    type="button"
-                    disabled={submittingAction}
-                    onClick={() => handleAcceptTake(take)}
+                  {take.status === 'PROPOSED' ? <button type="button" disabled={submittingAction} onClick={() => handleMarkUnderReview(take)} className="px-2.5 py-1.5 rounded border border-amber-500/60 text-amber-300 text-xs font-medium cursor-pointer">Mark Under Review</button> : <span className="px-2 py-1 rounded bg-amber-500/20 text-amber-300 text-[11px] font-semibold">Under Review</span>}
+                  <button type="button" disabled={submittingAction} onClick={() => handleAcceptTake(take)}
                     className="flex items-center gap-1 px-3 py-1.5 rounded bg-emerald-600 text-white text-xs font-semibold cursor-pointer hover:bg-emerald-500 disabled:opacity-50"
                   >
                     <CheckCircle2 className="w-3.5 h-3.5" />
@@ -998,6 +1135,8 @@ export function StudioTimeline({ song }: StudioTimelineProps) {
               const isMuted = effectiveMutedSet.has(part.id);
               const isSolo = soloPartId === part.id;
               const allowedToRecord = canRecordPart(part);
+              const volume = getTrackVolume(part.id);
+              const isAccepted = displayedTake?.status === 'ACCEPTED';
 
               return (
                 <div
@@ -1049,31 +1188,61 @@ export function StudioTimeline({ song }: StudioTimelineProps) {
                         </button>
                       </div>
                     </div>
-                    <div className="text-[11px] truncate mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                      {part.assigned_to ? part.assigned_to.full_name || part.assigned_to.email : 'Unassigned'}
+                    <div className="flex items-center justify-between gap-2 mt-1">
+                      <span className="text-[11px] truncate" style={{ color: 'var(--text-secondary)' }}>
+                        {part.assigned_to ? part.assigned_to.full_name || part.assigned_to.email : 'Unassigned'}
+                      </span>
+                      <label className="flex items-center gap-1 shrink-0" title={`Volume: ${Math.round(volume * 100)}%`}>
+                        <span className="text-[10px] font-mono opacity-70 w-7 text-right">
+                          {isMuted ? '0%' : `${Math.round(volume * 100)}%`}
+                        </span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={1}
+                          step={0.01}
+                          value={isMuted ? 0 : volume}
+                          aria-label={`${part.name} volume`}
+                          onChange={(e) => handleVolumeChange(part.id, parseFloat(e.target.value))}
+                          className="w-14 studio-fader"
+                        />
+                      </label>
                     </div>
                   </div>
 
                   <div className="flex items-center justify-between gap-1.5">
                     {partTakes.length > 0 ? (
-                      <select
-                        value={displayedTake?.id || ''}
-                        onChange={(e) =>
-                          setPreviewTakeByPart((prev) => ({ ...prev, [part.id]: e.target.value }))
-                        }
-                        className="flex-1 min-w-0 px-1.5 py-1 rounded border text-[11px]"
-                        style={{
-                          backgroundColor: 'var(--bg-subtle)',
-                          borderColor: 'var(--border-subtle)',
-                          color: 'var(--text-primary)',
-                        }}
-                      >
-                        {partTakes.map((t, i) => (
-                          <option key={t.id} value={t.id}>
-                            Take #{i + 1} ({t.status})
-                          </option>
-                        ))}
-                      </select>
+                      <div className="flex items-center gap-1 flex-1 min-w-0">
+                        <span
+                          data-testid={`take-status-badge-${part.id}`}
+                          className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase shrink-0 ${
+                            isAccepted
+                              ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
+                              : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                          }`}
+                        >
+                          {isAccepted ? 'Accepted' : 'Preview'}
+                        </span>
+                        <select
+                          value={displayedTake?.id || ''}
+                          onChange={(e) =>
+                            setPreviewTakeByPart((prev) => ({ ...prev, [part.id]: e.target.value }))
+                          }
+                          className={`flex-1 min-w-0 px-1.5 py-1 rounded border text-[11px] ${
+                            isAccepted ? 'border-emerald-500/50' : 'border-amber-500/50 border-dashed'
+                          }`}
+                          style={{
+                            backgroundColor: 'var(--bg-subtle)',
+                            color: 'var(--text-primary)',
+                          }}
+                        >
+                          {partTakes.map((t, i) => (
+                            <option key={t.id} value={t.id}>
+                              Take #{i + 1} · {t.status === 'ACCEPTED' ? '✓ Accepted' : `◌ ${t.status}`}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
                     ) : (
                       <span className="text-[11px] italic" style={{ color: 'var(--text-secondary)' }}>
                         Empty lane
@@ -1099,7 +1268,7 @@ export function StudioTimeline({ song }: StudioTimelineProps) {
             })}
           </div>
 
-          <div className="relative flex-1 overflow-x-auto">
+          <div className="relative flex-1 overflow-x-auto studio-scroll">
             <div style={{ width: `${totalBars * PIXELS_PER_BAR}px` }} className="relative">
               <div
                 onClick={handleRulerClick}
@@ -1144,7 +1313,7 @@ export function StudioTimeline({ song }: StudioTimelineProps) {
               {song.parts.map((part) => {
                 const isPartRecording = isRecording && activePartId === part.id;
                 const take = activeTakeForPart(part.id);
-                const leftPx = take ? (take.start_bar - 1) * PIXELS_PER_BAR : 0;
+                const leftPx = take ? Math.max(0, (take.start_bar - 1) * PIXELS_PER_BAR + (((take.start_offset_ms ?? 0) / 1000) / secondsPerBar) * PIXELS_PER_BAR) : 0;
                 const widthPx = take
                   ? Math.max(36, (take.duration_seconds / secondsPerBar) * PIXELS_PER_BAR)
                   : 0;
@@ -1219,7 +1388,7 @@ export function StudioTimeline({ song }: StudioTimelineProps) {
                       >
                         <div className="flex items-center justify-between gap-1.5 text-[10px] font-semibold truncate">
                           <span className="truncate">
-                            Bar {take.start_bar} • {take.author.full_name || take.author.email}
+                            Bar {take.start_bar}{take.start_offset_ms ? ` (${take.start_offset_ms > 0 ? "+" : ""}${take.start_offset_ms}ms)` : ""} • {take.author.full_name || take.author.email}
                           </span>
                           <div className="flex items-center gap-1 shrink-0">
                             <span className="uppercase">{take.status}</span>
@@ -1350,6 +1519,33 @@ export function StudioTimeline({ song }: StudioTimelineProps) {
                 />
               </div>
 
+              <div>
+                <label className="block text-[11px] font-semibold mb-1">Fine Offset (10ms)</label>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={isRecording}
+                    onClick={() => setCaptureOffsetMs((m) => Math.max(-5000, m - 10))}
+                    className="px-2 py-1.5 rounded border text-xs font-mono hover:bg-white/10 cursor-pointer"
+                    style={{ borderColor: "var(--border-subtle)" }}
+                  >
+                    -10ms
+                  </button>
+                  <span className="w-16 text-center font-mono text-xs">
+                    {captureOffsetMs > 0 ? `+${captureOffsetMs}` : captureOffsetMs}ms
+                  </span>
+                  <button
+                    type="button"
+                    disabled={isRecording}
+                    onClick={() => setCaptureOffsetMs((m) => Math.min(5000, m + 10))}
+                    className="px-2 py-1.5 rounded border text-xs font-mono hover:bg-white/10 cursor-pointer"
+                    style={{ borderColor: "var(--border-subtle)" }}
+                  >
+                    +10ms
+                  </button>
+                </div>
+              </div>
+
               <label className="flex items-center gap-2 text-xs cursor-pointer pt-4">
                 <input
                   type="checkbox"
@@ -1448,7 +1644,25 @@ export function StudioTimeline({ song }: StudioTimelineProps) {
                   ) : (
                     <Upload className="w-3.5 h-3.5" />
                   )}
-                  {uploadingPartId === part.id ? 'Uploading...' : 'Upload Audio File'}
+                  {uploadingPartId === part.id ? (
+                    <span className="flex items-center gap-2">
+                      <span>Uploading... {uploadProgress}%</span>
+                      <span
+                        role="progressbar"
+                        aria-valuenow={uploadProgress}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        className="w-16 h-1.5 rounded-full bg-black/20 overflow-hidden inline-block"
+                      >
+                        <span
+                          className="block h-full bg-amber-400 transition-all duration-150"
+                          style={{ width: `${uploadProgress}%` }}
+                        />
+                      </span>
+                    </span>
+                  ) : (
+                    'Upload Audio File'
+                  )}
                   <input
                     type="file"
                     accept="audio/*"
@@ -1475,7 +1689,7 @@ export function StudioTimeline({ song }: StudioTimelineProps) {
                     <div className="space-y-0.5">
                       <div className="font-semibold flex items-center gap-2">
                         <span>
-                          Bar {t.start_bar} • {t.duration_seconds.toFixed(1)}s
+                          Bar {t.start_bar} ({(t.start_offset_ms ?? 0) > 0 ? `+${t.start_offset_ms}` : (t.start_offset_ms ?? 0)}ms) • {t.duration_seconds.toFixed(1)}s
                         </span>
                         <span
                           className="px-2 py-0.5 rounded text-[10px] uppercase border"
@@ -1492,6 +1706,43 @@ export function StudioTimeline({ song }: StudioTimelineProps) {
                     </div>
 
                     <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-1 mr-1">
+                        <button
+                          type="button"
+                          onClick={() => handleNudgeTake(t, -10)}
+                          title="Nudge take 10ms earlier"
+                          className="px-2 py-1 rounded border font-mono text-[11px] hover:bg-white/10 cursor-pointer"
+                          style={{ borderColor: "var(--border-subtle)" }}
+                        >
+                          -10ms
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleNudgeTake(t, 10)}
+                          title="Nudge take 10ms later"
+                          className="px-2 py-1 rounded border font-mono text-[11px] hover:bg-white/10 cursor-pointer"
+                          style={{ borderColor: "var(--border-subtle)" }}
+                        >
+                          +10ms
+                        </button>
+                        <button type="button" onClick={() => handleTrimTake(t, 'start', 250)} className="px-2 py-1 rounded border font-mono text-[11px] hover:bg-white/10 cursor-pointer" style={{ borderColor: "var(--border-subtle)" }}>
+                          In +0.25s
+                        </button>
+                        <button type="button" onClick={() => handleTrimTake(t, 'end', -250)} className="px-2 py-1 rounded border font-mono text-[11px] hover:bg-white/10 cursor-pointer" style={{ borderColor: "var(--border-subtle)" }}>
+                          Out -0.25s
+                        </button>
+                        {(t.trim_start_ms || t.trim_end_ms) ? (
+                          <button type="button" onClick={async () => {
+                            const res = await apiFetch<{ take: Take }>(`/songs/${song.id}/takes/${t.id}/trim/`, { method: 'PATCH', body: JSON.stringify({ trim_start_ms: 0, trim_end_ms: null }) });
+                            setTakes((prev) => prev.map((x) => (x.id === t.id ? res.take : x)));
+                          }} className="px-2 py-1 rounded border font-mono text-[11px] hover:bg-white/10 cursor-pointer" style={{ borderColor: "var(--border-subtle)" }}>
+                            Reset Trim
+                          </button>
+                        ) : null}
+                        <button type="button" onClick={() => handleSplitTakeAtPlayhead(t)} className="px-2 py-1 rounded border font-mono text-[11px] hover:bg-white/10 cursor-pointer" style={{ borderColor: "var(--border-subtle)" }}>
+                          Split @ Playhead
+                        </button>
+                      </div>
                       {t.status === 'RECORDED' && !isOwner && (
                         <button
                           type="button"
@@ -1569,6 +1820,7 @@ export function StudioTimeline({ song }: StudioTimelineProps) {
           </div>
         );
       })()}
+      <Sprint3StudioPanel song={song} takes={takes} playheadSec={playheadSec} onSeekSec={(sec) => { setPlayheadSec(sec); if (engineRef.current && isPlaying) { engineRef.current.stop(); setIsPlaying(false); } }} />
     </div>
   );
 }

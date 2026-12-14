@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Mic, Square, Volume2 } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { ArrowLeft, CheckCircle2, Mic, ShieldCheck, Square, Volume2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
 export function AudioTestPage() {
@@ -35,7 +36,7 @@ export function AudioTestPage() {
     return () => stopEverything();
   }, []);
 
-function stopEverything() {
+  function stopEverything() {
     if (rafRef.current) cancelAnimationFrame(rafRef.current);
     if (timerRef.current) clearInterval(timerRef.current);
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
@@ -66,14 +67,14 @@ function stopEverything() {
         audioConstraints.deviceId = { ideal: selectedDeviceId };
       }
 
-      // Request mic inside user click gesture (required by Safari)
       const stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
       streamRef.current = stream;
 
-      // Refresh device labels now that permission has been granted
       await refreshDevices();
 
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       const audioCtx = new AudioCtx();
       await audioCtx.resume();
       audioCtxRef.current = audioCtx;
@@ -119,7 +120,6 @@ function stopEverything() {
         setAudioUrl(URL.createObjectURL(blob));
       };
 
-      // Start without timeslice for maximum Safari compatibility
       recorder.start();
       setRecording(true);
 
@@ -136,38 +136,49 @@ function stopEverything() {
       setError('Could not access the microphone. Please check browser microphone permissions.');
     }
   }
-  
+
   return (
-    <div className="max-w-xl mx-auto px-6 py-10">
-      <div
-        className="rounded-xl border p-6 shadow-sm space-y-6"
-        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+    <div className="mx-auto max-w-2xl px-6 py-9 space-y-6">
+      <Link
+        to="/dashboard"
+        className="inline-flex items-center gap-1.5 text-xs font-medium text-[#8E95A5] hover:text-[#F4F5F7] transition-colors"
       >
-        <div>
-          <h1 className="text-xl font-bold flex items-center gap-2">
-            <Mic className="w-5 h-5" style={{ color: 'var(--accent-primary)' }} />
-            Browser Audio &amp; Mic Check
-          </h1>
-          <p className="text-sm mt-1" style={{ color: 'var(--text-secondary)' }}>
-            Test your microphone input level and record a {maxSeconds}-second raw clip before
-            joining a session.
-          </p>
+        <ArrowLeft className="w-3.5 h-3.5" />
+        Back to Studio
+      </Link>
+
+      <div className="rounded-xl border border-white/[0.08] bg-[#12141B] p-6 sm:p-7 space-y-6">
+        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-white/[0.07] pb-5">
+          <div>
+            <h1 className="font-display text-2xl font-semibold tracking-tight text-[#F4F5F7] flex items-center gap-2.5">
+              <Mic className="w-5 h-5 text-amber-400" />
+              <span>Browser Audio &amp; Mic Check</span>
+            </h1>
+            <p className="text-xs text-[#8E95A5] mt-1.5 max-w-lg">
+              Verify your input signal and record a {maxSeconds}-second dry test clip before tracking in a session.
+            </p>
+          </div>
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 font-mono text-[11px] text-emerald-400">
+            <ShieldCheck className="w-3.5 h-3.5" />
+            Raw Capture Mode
+          </span>
         </div>
 
         {error && (
-          <div className="p-3 rounded-lg text-sm bg-red-950/60 text-red-300 border border-red-800">
+          <div className="rounded-lg border border-red-500/30 bg-red-950/50 p-3 text-xs text-red-200">
             {error}
           </div>
         )}
 
         <div>
-          <label className="block text-xs font-medium mb-1">Input Microphone</label>
+          <label className="block text-xs font-medium text-[#D1D5DF] mb-1.5">
+            Input Microphone
+          </label>
           <select
             value={selectedDeviceId}
             disabled={recording}
             onChange={(e) => setSelectedDeviceId(e.target.value)}
-            className="w-full px-3 py-2 rounded-lg border text-sm"
-            style={{ borderColor: 'var(--border-subtle)' }}
+            className="w-full px-3 py-2.5 rounded-lg border text-sm"
           >
             <option value="">System Default Microphone</option>
             {devices.map((d, i) => (
@@ -179,36 +190,44 @@ function stopEverything() {
         </div>
 
         {/* Live Input Level Meter */}
-        <div className="space-y-1.5">
-          <div className="flex justify-between text-xs" style={{ color: 'var(--text-secondary)' }}>
-            <span className="flex items-center gap-1">
-              <Volume2 className="w-3.5 h-3.5" /> Live Input Level
+        <div className="rounded-xl border border-white/[0.07] bg-[#0B0C11] p-4 space-y-2.5">
+          <div className="flex items-center justify-between text-xs">
+            <span className="inline-flex items-center gap-1.5 font-medium text-[#D1D5DF]">
+              <Volume2 className="w-3.5 h-3.5 text-amber-400" />
+              Live Input Signal
             </span>
-            <span>
-              {seconds}s / {maxSeconds}s
+            <span className="font-mono text-[#8E95A5] tabular-nums">
+              {level}% · {seconds}s / {maxSeconds}s
             </span>
           </div>
-          <div
-            className="w-full h-3 rounded-full overflow-hidden"
-            style={{ backgroundColor: 'var(--bg-subtle)' }}
-          >
+          <div className="w-full h-3 rounded-full overflow-hidden bg-white/[0.07]">
             <div
-              className="h-full transition-all duration-75"
+              className="h-full transition-all duration-75 rounded-full"
               style={{
                 width: `${level}%`,
-                backgroundColor: level > 80 ? 'var(--danger)' : 'var(--success)',
+                backgroundColor: level > 82 ? '#EF4444' : level > 60 ? '#F59E0B' : '#22C55E',
               }}
             />
           </div>
+          <div className="flex flex-wrap gap-3 pt-1 text-[11px] text-[#8E95A5]">
+            <span className="inline-flex items-center gap-1">
+              <CheckCircle2 className="w-3 h-3 text-emerald-400" /> Echo Cancellation: Off
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <CheckCircle2 className="w-3 h-3 text-emerald-400" /> Noise Suppression: Off
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <CheckCircle2 className="w-3 h-3 text-emerald-400" /> Auto Gain: Off
+            </span>
+          </div>
         </div>
 
-        <div className="flex gap-3">
+        <div className="flex items-center gap-3">
           {!recording ? (
             <button
               type="button"
               onClick={startRecording}
-              className="flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-semibold cursor-pointer"
-              style={{ backgroundColor: 'var(--accent-primary)', color: 'var(--accent-text)' }}
+              className="inline-flex items-center gap-2 rounded-lg bg-amber-500 px-4 py-2.5 text-xs font-semibold text-[#0A0B0E] hover:bg-amber-400 transition-colors cursor-pointer"
             >
               <Mic className="w-4 h-4" />
               Start Test Recording
@@ -217,17 +236,17 @@ function stopEverything() {
             <button
               type="button"
               onClick={stopEverything}
-              className="flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-semibold bg-red-600 text-white cursor-pointer"
+              className="inline-flex items-center gap-2 rounded-lg bg-red-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-red-500 transition-colors cursor-pointer"
             >
               <Square className="w-4 h-4" />
-              Stop Recording
+              Stop Recording ({seconds}s)
             </button>
           )}
         </div>
 
         {audioUrl && (
-          <div className="pt-4 border-t space-y-2" style={{ borderColor: 'var(--border-subtle)' }}>
-            <div className="text-xs font-semibold">Local Test Playback</div>
+          <div className="pt-5 border-t border-white/[0.08] space-y-2.5">
+            <div className="text-xs font-semibold text-[#F4F5F7]">Local Test Playback</div>
             <audio controls src={audioUrl} className="w-full" />
           </div>
         )}

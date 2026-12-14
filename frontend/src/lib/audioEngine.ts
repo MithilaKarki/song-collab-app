@@ -39,6 +39,9 @@ export interface TrackScheduleItem {
   partId: string;
   audioUrl: string;
   startBar: number;
+  startOffsetMs?: number;
+  trimStartMs?: number;
+  trimEndMs?: number | null;
   muted: boolean;
 }
 
@@ -50,6 +53,7 @@ export interface TrackScheduleItem {
 export class MultiTrackAudioEngine {
   private ctx: AudioContext | null = null;
   private bufferCache = new Map<string, AudioBuffer>();
+  private trackVolumes = new Map<string, number>();
   private activeNodes: { source: AudioBufferSourceNode; gain: GainNode; partId: string }[] = [];
   private isPlaying = false;
   private startedAtCtxTime = 0;
@@ -104,6 +108,18 @@ export class MultiTrackAudioEngine {
     return this.isPlaying;
   }
 
+  isAudioSuspended(): boolean {
+    return Boolean(this.ctx && this.ctx.state === 'suspended');
+  }
+
+  async unlockAudio(): Promise<boolean> {
+    const ctx = this.ensureContext();
+    if (ctx.state === 'suspended') {
+      await ctx.resume();
+    }
+    return ctx.state === 'running';
+  }
+
   private clearTimers() {
     if (this.loopTimerId !== null) {
       window.clearTimeout(this.loopTimerId);
@@ -135,11 +151,24 @@ export class MultiTrackAudioEngine {
     this.isPlaying = false;
   }
 
+  setTrackVolume(partId: string, volume: number) {
+    const clamped = Math.max(0, Math.min(1, volume));
+    this.trackVolumes.set(partId, clamped);
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    for (const node of this.activeNodes) {
+      if (node.partId === partId) {
+        node.gain.gain.setTargetAtTime(clamped, now, 0.015);
+      }
+    }
+  }
+
   updateMutes(mutedPartIds: Set<string>) {
     if (!this.ctx) return;
     const now = this.ctx.currentTime;
     for (const node of this.activeNodes) {
-      node.gain.gain.setTargetAtTime(mutedPartIds.has(node.partId) ? 0 : 1, now, 0.015);
+      const vol = mutedPartIds.has(node.partId) ? 0 : (this.trackVolumes.get(node.partId) ?? 1);
+      node.gain.gain.setTargetAtTime(vol, now, 0.015);
     }
   }
 
@@ -153,8 +182,11 @@ export class MultiTrackAudioEngine {
     let maxEndTimelineSec = fromTimelineSec;
 
     for (const { track, buffer } of loaded) {
-      const trackStartSec = barToSeconds(track.startBar, this.tempo, this.timeSignature);
-      const trackEndSec = trackStartSec + buffer.duration;
+      const trimStartSec = Math.max(0, (track.trimStartMs ?? 0) / 1000);
+      const rawTrimEndSec = track.trimEndMs != null ? Math.min(buffer.duration, track.trimEndMs / 1000) : buffer.duration;
+      const playableDur = Math.max(0.05, rawTrimEndSec - trimStartSec);
+      const trackStartSec = Math.max(0, barToSeconds(track.startBar, this.tempo, this.timeSignature) + (track.startOffsetMs ?? 0) / 1000);
+      const trackEndSec = trackStartSec + playableDur;
       if (trackEndSec > maxEndTimelineSec) {
         maxEndTimelineSec = trackEndSec;
       }
@@ -170,7 +202,7 @@ export class MultiTrackAudioEngine {
       source.buffer = buffer;
 
       const gain = ctx.createGain();
-      gain.gain.value = track.muted ? 0 : 1;
+      gain.gain.value = track.muted ? 0 : (this.trackVolumes.get(track.partId) ?? 1);
 
       source.connect(gain);
       gain.connect(ctx.destination);
@@ -178,9 +210,9 @@ export class MultiTrackAudioEngine {
       if (fromTimelineSec <= trackStartSec) {
         const delay = trackStartSec - fromTimelineSec;
         const playDur = effectiveEndSec - trackStartSec;
-        source.start(anchorCtxTime + delay, 0, playDur);
+        source.start(anchorCtxTime + delay, trimStartSec, playDur);
       } else {
-        const bufferOffset = fromTimelineSec - trackStartSec;
+        const bufferOffset = trimStartSec + (fromTimelineSec - trackStartSec);
         const playDur = effectiveEndSec - fromTimelineSec;
         source.start(anchorCtxTime, bufferOffset, playDur);
       }
@@ -292,34 +324,57 @@ export async function uploadTakeFile(
   partId: string,
   fileOrBlob: File | Blob,
   filename: string,
-  startBar: number
+  startBar: number,
+  onProgress?: (pct: number) => void,
+  startOffsetMs: number = 0
 ): Promise<Take> {
   const contentType = fileOrBlob.type || 'application/octet-stream';
 
-  const init = await apiFetch<TakeUploadInitResponse>(
-    `/songs/${songId}/parts/${partId}/takes/upload-init/`,
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        filename,
-        content_type: contentType,
-        file_size_bytes: fileOrBlob.size,
-        start_bar: Math.max(1, Math.floor(startBar)),
-      }),
+  const initAndPut = async (): Promise<TakeUploadInitResponse> => {
+    onProgress?.(10);
+    const init = await apiFetch<TakeUploadInitResponse>(
+      `/songs/${songId}/parts/${partId}/takes/upload-init/`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          filename,
+          content_type: contentType,
+          file_size_bytes: fileOrBlob.size,
+          start_bar: Math.max(1, Math.floor(startBar)),
+          start_offset_ms: Math.round(startOffsetMs / 10) * 10,
+        }),
+      }
+    );
+
+    onProgress?.(35);
+    const s3Response = await fetch(init.upload_url, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': contentType,
+        ...(init.required_headers || {}),
+      },
+      body: fileOrBlob,
+    });
+
+    if (!s3Response.ok) {
+      const err = new Error(`Direct audio storage upload failed (${s3Response.status}).`) as Error & { status?: number };
+      err.status = s3Response.status;
+      throw err;
     }
-  );
 
-  const s3Response = await fetch(init.upload_url, {
-    method: 'PUT',
-    headers: {
-      'Content-Type': contentType,
-      ...(init.required_headers || {}),
-    },
-    body: fileOrBlob,
-  });
+    onProgress?.(85);
+    return init;
+  };
 
-  if (!s3Response.ok) {
-    throw new Error(`Direct audio storage upload failed (${s3Response.status}).`);
+  let init: TakeUploadInitResponse;
+  try {
+    init = await initAndPut();
+  } catch (err) {
+    if ((err as { status?: number })?.status === 403) {
+      init = await initAndPut();
+    } else {
+      throw err;
+    }
   }
 
   const completed = await apiFetch<{ take: Take }>(

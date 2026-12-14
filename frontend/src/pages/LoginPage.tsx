@@ -63,7 +63,7 @@ export function LoginPage() {
     }
     const redirectUri = `${window.location.origin}/login`;
     const nonce = Math.random().toString(36).substring(2) + Date.now().toString(36);
-    const authUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+    const authUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");
     authUrl.searchParams.set('client_id', clientId);
     authUrl.searchParams.set('redirect_uri', redirectUri);
     authUrl.searchParams.set('response_type', 'id_token');
@@ -89,28 +89,20 @@ export function LoginPage() {
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center px-4">
-      <div
-        className="w-full max-w-md rounded-2xl border p-8 shadow-2xl space-y-6"
-        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
-      >
-        <div className="text-center space-y-2">
-          <img
-            src="/logo.png"
-            alt="SongSync"
-            className="w-20 h-20 rounded-2xl mx-auto object-cover border"
-            style={{ borderColor: 'var(--border-subtle)' }}
-          />
-          <h1 className="text-2xl font-bold tracking-tight" style={{ color: 'var(--accent-primary)' }}>
+    <div className="min-h-screen flex items-center justify-center px-4 bg-[#0A0B0E]">
+      <div className="w-full max-w-md rounded-2xl border border-white/[0.1] bg-[#12141B] p-8 shadow-2xl space-y-6">
+        <div className="text-center space-y-2.5">
+          <img src="/logo.png" alt="SongSync" className="w-20 h-20 rounded-2xl mx-auto object-cover border border-white/[0.1]" />
+          <h1 className="font-display text-2xl font-semibold tracking-tight text-[#F4F5F7]">
             SongSync
           </h1>
-          <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+          <p className="text-xs text-[#8E95A5]">
             Collaborative multi-track studio for musicians &amp; producers
           </p>
         </div>
 
         {error && (
-          <div className="p-3 rounded-lg text-sm bg-red-950/60 text-red-300 border border-red-800">
+          <div className="rounded-lg border border-red-500/30 bg-red-950/50 p-3 text-xs text-red-200">
             {error}
           </div>
         )}
@@ -120,7 +112,7 @@ export function LoginPage() {
             type="button"
             disabled={submitting || !clientId}
             onClick={handleGoogleRedirect}
-            className="w-full py-3 px-4 rounded-xl bg-white text-gray-900 font-semibold text-sm flex items-center justify-center gap-3 shadow hover:bg-gray-100 transition cursor-pointer disabled:opacity-50"
+            className="w-full py-3 px-4 rounded-xl bg-white text-[#0A0B0E] font-semibold text-sm flex items-center justify-center gap-3 shadow hover:bg-gray-100 transition cursor-pointer disabled:opacity-50"
           >
             <svg className="w-5 h-5" viewBox="0 0 24 24">
               <path
@@ -143,14 +135,14 @@ export function LoginPage() {
             {submitting ? 'Signing in with Google…' : 'Continue with Google'}
           </button>
           {!clientId && (
-            <p className="text-xs text-center text-amber-400">
+            <p className="text-[11px] text-center text-amber-400">
               Set VITE_GOOGLE_CLIENT_ID in frontend/.env to enable Google Sign-In.
             </p>
           )}
         </div>
 
-        <details className="pt-4 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
-          <summary className="text-xs cursor-pointer select-none" style={{ color: 'var(--text-secondary)' }}>
+        <details className="pt-4 border-t border-white/[0.08]">
+          <summary className="text-xs cursor-pointer select-none text-[#8E95A5] hover:text-[#D1D5DF]">
             Local Dev Quick-Login Presets
           </summary>
           <div className="mt-3 space-y-3">
@@ -165,13 +157,13 @@ export function LoginPage() {
                   type="button"
                   disabled={submitting}
                   onClick={() => handleDevLogin(preset.email, preset.name)}
-                  className="px-2.5 py-2 rounded-lg border text-xs font-medium hover:opacity-90 cursor-pointer"
-                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}
+                  className="px-2.5 py-2 rounded-lg border border-white/[0.08] bg-[#0B0C11] text-xs font-medium text-[#D1D5DF] hover:border-amber-500/40 hover:text-white cursor-pointer"
                 >
                   {preset.label}
                 </button>
               ))}
             </div>
+
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -201,8 +193,7 @@ export function LoginPage() {
               <button
                 type="submit"
                 disabled={submitting}
-                className="w-full py-2 rounded-lg text-xs font-semibold cursor-pointer"
-                style={{ backgroundColor: 'var(--accent-primary)', color: 'var(--accent-text)' }}
+                className="w-full py-2 rounded-lg bg-amber-500 text-xs font-semibold text-[#0A0B0E] hover:bg-amber-400 cursor-pointer"
               >
                 Dev Sign In
               </button>
