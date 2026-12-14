@@ -44,7 +44,7 @@ def send_invitation_email_task(
         message=body,
         from_email=settings.DEFAULT_FROM_EMAIL,
         recipient_list=[recipient_email],
-        fail_silently=False,
+        fail_silently=True,
     )
 
 
@@ -270,7 +270,7 @@ def send_notification_email_task(self, recipient_email: str, subject: str, body:
         message=body,
         from_email=settings.DEFAULT_FROM_EMAIL,
         recipient_list=[recipient_email],
-        fail_silently=False,
+        fail_silently=True,
     )
 
 
