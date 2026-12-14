@@ -2,52 +2,71 @@ services:
   postgres:
     image: postgres:16-alpine
     restart: unless-stopped
-    ports:
-      - "5432:5432"
+    ports: ["5432:5432"]
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-songsync}
       POSTGRES_USER: ${POSTGRES_USER:-songsync_user}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-songsync_pass}
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
+    volumes: [postgres_data:/var/lib/postgresql/data]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-songsync_user} -d ${POSTGRES_DB:-songsync}"]
       interval: 5s
       timeout: 5s
       retries: 5
-
   redis:
     image: redis:7-alpine
     restart: unless-stopped
-    ports:
-      - "6379:6379"
-    volumes:
-      - redis_data:/data
+    ports: ["6379:6379"]
+    volumes: [redis_data:/data]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 5s
       retries: 5
-
   mailpit:
     image: axllent/mailpit:latest
     restart: unless-stopped
-    ports:
-      - "1025:1025"
-      - "8025:8025"
-
+    ports: ["1025:1025", "8025:8025"]
   minio:
     image: chrislusf/seaweedfs:latest
     container_name: songsync-minio
     restart: unless-stopped
-    command: "server -s3 -s3.port=9000 -s3.config=/etc/seaweedfs/s3.json -dir=/data"
-    ports:
-      - "9000:9000"
-    volumes:
-      - minio_data:/data
-      - ./seaweedfs-s3.json:/etc/seaweedfs/s3.json:ro
-
-volumes:
-  postgres_data:
-  redis_data:
-  minio_data:
+    command: "server -s3 -s3.port=9000 -s3.allowedOrigins=* -s3.config=/etc/seaweedfs/s3.json -dir=/data"
+    ports: ["9000:9000"]
+    volumes: [minio_data:/data, ./seaweedfs-s3.json:/etc/seaweedfs/s3.json:ro]
+  backend:
+    build: { context: ./backend, dockerfile: Dockerfile }
+    restart: unless-stopped
+    ports: ["8001:8001"]
+    env_file: [.env]
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-songsync_user}:${POSTGRES_PASSWORD:-songsync_pass}@postgres:5432/${POSTGRES_DB:-songsync}
+      REDIS_URL: redis://redis:6379/0
+      AWS_S3_ENDPOINT_URL: http://minio:9000
+      AWS_S3_PUBLIC_URL: http://localhost:9000
+      EMAIL_HOST: mailpit
+      EMAIL_PORT: 1025
+    volumes: [./backend:/app, ./.env:/.env:ro]
+    depends_on: { postgres: { condition: service_healthy }, redis: { condition: service_healthy }, minio: { condition: service_started } }
+  celery:
+    build: { context: ./backend, dockerfile: Dockerfile }
+    restart: unless-stopped
+    command: celery -A config worker -l info
+    env_file: [.env]
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-songsync_user}:${POSTGRES_PASSWORD:-songsync_pass}@postgres:5432/${POSTGRES_DB:-songsync}
+      REDIS_URL: redis://redis:6379/0
+      AWS_S3_ENDPOINT_URL: http://minio:9000
+      AWS_S3_PUBLIC_URL: http://localhost:9000
+      EMAIL_HOST: mailpit
+      EMAIL_PORT: 1025
+    volumes: [./backend:/app, ./.env:/.env:ro]
+    depends_on: { postgres: { condition: service_healthy }, redis: { condition: service_healthy }, minio: { condition: service_started } }
+  frontend:
+    build: { context: ./frontend, dockerfile: Dockerfile }
+    restart: unless-stopped
+    ports: ["5175:5174"]
+    environment: { VITE_API_BASE_URL: http://localhost:8001/api/v1 }
+    volumes: [./frontend:/app, /app/node_modules]
+    depends_on: [backend]
+volumes: { postgres_data: {}, redis_data: {}, minio_data: {} }

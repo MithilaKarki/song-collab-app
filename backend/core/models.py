@@ -31,6 +31,7 @@ class User(AbstractBaseUser, PermissionsMixin):
     google_sub = models.CharField(max_length=255, unique=True, null=True, blank=True)
     is_active = models.BooleanField(default=True)
     is_staff = models.BooleanField(default=False)
+    email_notifications_enabled = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     objects = UserManager()
@@ -209,6 +210,7 @@ class Take(models.Model):
         RECORDED = 'RECORDED', 'Recorded'
         PROCESSING_FAILED = 'PROCESSING_FAILED', 'Processing Failed'
         PROPOSED = 'PROPOSED', 'Proposed'
+        UNDER_REVIEW = 'UNDER_REVIEW', 'Under Review'
         ACCEPTED = 'ACCEPTED', 'Accepted'
         REJECTED = 'REJECTED', 'Rejected'
 
@@ -223,6 +225,9 @@ class Take(models.Model):
         default=Status.PROCESSING,
     )
     start_bar = models.PositiveIntegerField(default=1)
+    start_offset_ms = models.IntegerField(default=0)
+    trim_start_ms = models.PositiveIntegerField(default=0)
+    trim_end_ms = models.PositiveIntegerField(null=True, blank=True)
     duration_seconds = models.FloatField(default=0.0)
     file_size_bytes = models.BigIntegerField(default=0)
 
@@ -250,6 +255,7 @@ class SongVersion(models.Model):
     version_number = models.PositiveIntegerField()
     created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name='created_versions')
     accepted_take = models.ForeignKey(Take, on_delete=models.SET_NULL, null=True, blank=True, related_name='versions_created')
+    restored_from = models.ForeignKey('self', on_delete=models.SET_NULL, null=True, blank=True, related_name='restores')
     # Maps str(part.id) -> str(take.id) for every part filled at this snapshot
     part_takes = models.JSONField(default=dict)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -260,3 +266,84 @@ class SongVersion(models.Model):
 
     def __str__(self):
         return f"{self.song.title} v{self.version_number}"
+
+
+class TakeComment(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    song = models.ForeignKey(Song, on_delete=models.CASCADE, related_name='take_comments')
+    take = models.ForeignKey(Take, on_delete=models.CASCADE, related_name='comments')
+    author = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='take_comments')
+    timestamp_ms = models.PositiveIntegerField(default=0)
+    body = models.TextField(max_length=1000)
+    is_resolved = models.BooleanField(default=False)
+    resolved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='resolved_take_comments',
+    )
+    resolved_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['timestamp_ms', 'created_at']
+
+
+class TakeCommentReply(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    comment = models.ForeignKey(TakeComment, on_delete=models.CASCADE, related_name='replies')
+    author = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='take_comment_replies')
+    body = models.TextField(max_length=1000)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['created_at']
+
+
+class Notification(models.Model):
+    class Kind(models.TextChoices):
+        TAKE_PROPOSED = 'TAKE_PROPOSED', 'Take Proposed'
+        TAKE_UNDER_REVIEW = 'TAKE_UNDER_REVIEW', 'Take Under Review'
+        TAKE_ACCEPTED = 'TAKE_ACCEPTED', 'Take Accepted'
+        TAKE_REJECTED = 'TAKE_REJECTED', 'Take Rejected'
+        COMMENT_ADDED = 'COMMENT_ADDED', 'Comment Added'
+        COMMENT_REPLY = 'COMMENT_REPLY', 'Comment Reply'
+        VERSION_RESTORED = 'VERSION_RESTORED', 'Version Restored'
+        GUIDE_MIX_READY = 'GUIDE_MIX_READY', 'Guide Mix Ready'
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    recipient = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='notifications')
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='triggered_notifications')
+    song = models.ForeignKey(Song, on_delete=models.CASCADE, null=True, blank=True, related_name='notifications')
+    take = models.ForeignKey(Take, on_delete=models.CASCADE, null=True, blank=True, related_name='notifications')
+    kind = models.CharField(max_length=32, choices=Kind.choices)
+    title = models.CharField(max_length=200)
+    body = models.TextField(blank=True, default='')
+    is_read = models.BooleanField(default=False, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+
+class GuideMixRender(models.Model):
+    class Status(models.TextChoices):
+        PROCESSING = 'PROCESSING', 'Processing'
+        READY = 'READY', 'Ready'
+        FAILED = 'FAILED', 'Failed'
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    song = models.ForeignKey(Song, on_delete=models.CASCADE, related_name='guide_mixes')
+    requested_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name='requested_guide_mixes')
+    version_number = models.PositiveIntegerField(default=0)
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.PROCESSING)
+    s3_key = models.CharField(max_length=512, blank=True, default='')
+    duration_seconds = models.FloatField(default=0.0)
+    file_size_bytes = models.BigIntegerField(default=0)
+    failure_reason = models.TextField(blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-created_at']

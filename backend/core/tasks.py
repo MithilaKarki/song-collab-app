@@ -261,3 +261,107 @@ def process_take_audio(take_id: str):
         take.status = Take.Status.PROCESSING_FAILED
         take.failure_reason = str(exc)[:500]
         take.save(update_fields=["status", "failure_reason", "updated_at"])
+
+
+@shared_task(bind=True, autoretry_for=(Exception,), retry_backoff=True, retry_kwargs={"max_retries": 2})
+def send_notification_email_task(self, recipient_email: str, subject: str, body: str):
+    send_mail(
+        subject=subject,
+        message=body,
+        from_email=settings.DEFAULT_FROM_EMAIL,
+        recipient_list=[recipient_email],
+        fail_silently=False,
+    )
+
+
+def _beats_per_bar(time_signature: str) -> float:
+    try:
+        num, denom = time_signature.split("/")
+        return float(num) * (4.0 / float(denom))
+    except Exception:
+        return 4.0
+
+
+@shared_task(acks_late=True)
+def render_guide_mix_task(render_id: str):
+    from django.utils import timezone
+    from .models import GuideMixRender, Notification
+
+    render = GuideMixRender.objects.select_related("song", "requested_by").filter(id=render_id).first()
+    if not render:
+        return
+
+    song = render.song
+    s3 = get_s3_client()
+    bucket = settings.AWS_STORAGE_BUCKET_NAME
+
+    try:
+        takes = list(Take.objects.filter(song=song, part__deleted_at__isnull=True, status=Take.Status.ACCEPTED))
+        if not takes:
+            takes = list(Take.objects.filter(
+                song=song, part__deleted_at__isnull=True,
+                status__in=[Take.Status.PROPOSED, Take.Status.UNDER_REVIEW],
+            ))
+
+        valid_takes = [t for t in takes if t.processed_s3_key]
+        if not valid_takes:
+            raise ValueError("No processed takes available to mix.")
+
+        beats_per_bar = _beats_per_bar(song.time_signature)
+        sec_per_beat = 60.0 / float(song.tempo or 120)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ffmpeg_inputs, filter_chains = [], []
+            for idx, take in enumerate(valid_takes):
+                local_path = os.path.join(tmpdir, f"stem_{idx}.m4a")
+                s3.download_file(bucket, take.processed_s3_key, local_path)
+                ffmpeg_inputs.extend(["-i", local_path])
+                bar_delay_ms = max(0.0, (take.start_bar - 1) * beats_per_bar * sec_per_beat * 1000.0)
+                total_delay_ms = int(round(max(0.0, bar_delay_ms + float(take.start_offset_ms or 0))))
+                t_start = max(0.0, float(take.trim_start_ms or 0) / 1000.0)
+                t_end = (float(take.trim_end_ms) / 1000.0) if take.trim_end_ms is not None else None
+                trim_expr = f"atrim=start={t_start:.3f}" + (f":end={t_end:.3f}" if t_end and t_end > t_start else "") + ",asetpts=PTS-STARTPTS,"
+                filter_chains.append(f"[{idx}:a]{trim_expr}adelay={total_delay_ms}|{total_delay_ms}[a{idx}]")
+
+            mix_labels = "".join(f"[a{i}]" for i in range(len(valid_takes)))
+            filter_chains.append(
+                f"{mix_labels}amix=inputs={len(valid_takes)}:duration=longest:dropout_transition=0:normalize=0,loudnorm=I=-16:TP=-1.5:LRA=11[out]"
+            )
+
+            out_mp3_path = os.path.join(tmpdir, "guide_mix.mp3")
+            cmd = [
+                "ffmpeg", "-y", *ffmpeg_inputs,
+                "-filter_complex", ";".join(filter_chains),
+                "-map", "[out]", "-codec:a", "libmp3lame", "-b:a", "192k", out_mp3_path,
+            ]
+            subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
+
+            probe_out = subprocess.check_output(
+                ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "json", out_mp3_path],
+                stderr=subprocess.PIPE, timeout=30,
+            )
+            duration = float(json.loads(probe_out).get("format", {}).get("duration", 0.0))
+            file_size = os.path.getsize(out_mp3_path)
+
+            s3_key = f"songs/{song.id}/guide_mixes/{render.id}.mp3"
+            s3.upload_file(out_mp3_path, bucket, s3_key, ExtraArgs={"ContentType": "audio/mpeg"})
+
+        render.status = GuideMixRender.Status.READY
+        render.s3_key = s3_key
+        render.duration_seconds = round(duration, 2)
+        render.file_size_bytes = file_size
+        render.completed_at = timezone.now()
+        render.save(update_fields=["status", "s3_key", "duration_seconds", "file_size_bytes", "completed_at"])
+
+        if render.requested_by:
+            Notification.objects.create(
+                recipient=render.requested_by, actor=render.requested_by, song=song,
+                kind=Notification.Kind.GUIDE_MIX_READY,
+                title=f"Guide mix ready for '{song.title}'",
+                body=f"v{render.version_number} stereo MP3 ({round(duration, 1)}s) is ready to play or download.",
+            )
+    except Exception as exc:
+        logger.exception("render_guide_mix_task failed for render_id=%s", render_id)
+        render.status = GuideMixRender.Status.FAILED
+        render.failure_reason = str(exc)[:500]
+        render.save(update_fields=["status", "failure_reason"])

@@ -272,3 +272,56 @@ class TakeAndVersionLifecycleTests(TestCase):
         self.client.force_authenticate(user=self.stranger)
         res_stranger = self.client.get(reverse("song-takes-list", kwargs={"song_id": self.song.id}))
         self.assertEqual(res_stranger.status_code, 404)
+
+
+class Sprint3ReviewCommentsRestoreAndGuideMixTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.owner = User.objects.create(email="s3owner@example.com", full_name="Owner")
+        self.collab = User.objects.create(email="s3collab@example.com", full_name="Collab")
+        self.song = Song.objects.create(title="Kathmandu Echoes", tempo=110, time_signature="4/4", musical_key="A_MINOR", owner=self.owner)
+        SongMembership.objects.create(song=self.song, user=self.owner, role=SongMembership.Role.OWNER)
+        SongMembership.objects.create(song=self.song, user=self.collab, role=SongMembership.Role.COLLABORATOR)
+        self.part = Part.objects.create(song=self.song, name="Vocal", position=0, assigned_to=self.collab)
+        self.take1 = Take.objects.create(song=self.song, part=self.part, author=self.collab, status=Take.Status.RECORDED, duration_seconds=8.0, processed_s3_key="songs/s3/t1.m4a", waveform_peaks=[0.3, 0.7])
+        self.take2 = Take.objects.create(song=self.song, part=self.part, author=self.collab, status=Take.Status.RECORDED, duration_seconds=9.0, processed_s3_key="songs/s3/t2.m4a", waveform_peaks=[0.4, 0.8])
+
+    @patch("core.views._generate_presigned_get", return_value="http://localhost:9000/fake-get")
+    def test_under_review_comments_restore_notifications_and_guide_mix(self, _mock_get):
+        self.client.force_authenticate(user=self.collab)
+        r = self.client.post(reverse("take-propose", kwargs={"song_id": self.song.id, "take_id": self.take1.id}), {"proposal_note": "Bridge take"}, format="json")
+        self.assertEqual(r.status_code, 200)
+
+        self.client.force_authenticate(user=self.owner)
+        ur = self.client.post(reverse("take-under-review", kwargs={"song_id": self.song.id, "take_id": self.take1.id}))
+        self.assertEqual(ur.status_code, 200)
+        self.assertEqual(ur.data["take"]["status"], Take.Status.UNDER_REVIEW)
+
+        c = self.client.post(reverse("take-comments", kwargs={"song_id": self.song.id, "take_id": self.take1.id}), {"timestamp_ms": 2500, "body": "Watch pitch at bar 2"}, format="json")
+        self.assertEqual(c.status_code, 201)
+        cid = c.data["comment"]["id"]
+
+        rep = self.client.post(reverse("take-comment-replies", kwargs={"song_id": self.song.id, "take_id": self.take1.id, "comment_id": cid}), {"body": "Will punch in"}, format="json")
+        self.assertEqual(rep.status_code, 201)
+
+        resv = self.client.post(reverse("take-comment-resolve", kwargs={"song_id": self.song.id, "take_id": self.take1.id, "comment_id": cid}))
+        self.assertEqual(resv.status_code, 200)
+        self.assertTrue(resv.data["comment"]["is_resolved"])
+
+        self.client.post(reverse("take-accept", kwargs={"song_id": self.song.id, "take_id": self.take1.id}))
+        self.take2.status = Take.Status.PROPOSED; self.take2.save()
+        self.client.post(reverse("take-accept", kwargs={"song_id": self.song.id, "take_id": self.take2.id}))
+        v1 = SongVersion.objects.get(song=self.song, version_number=1)
+        rest = self.client.post(reverse("song-version-restore", kwargs={"song_id": self.song.id, "version_id": v1.id}))
+        self.assertEqual(rest.status_code, 200)
+        self.assertEqual(rest.data["version"]["version_number"], 2)
+        self.assertEqual(SongVersion.objects.get(song=self.song, version_number=2).restored_from_id, v1.id)
+
+        pref = self.client.patch("/api/v1/auth/preferences/", {"email_notifications_enabled": False}, format="json")
+        self.assertEqual(pref.status_code, 200)
+        self.assertFalse(pref.data["user"]["email_notifications_enabled"])
+
+        with patch("core.tasks.render_guide_mix_task.delay") as mock_mix:
+            gm = self.client.post(reverse("song-guide-mix", kwargs={"song_id": self.song.id}))
+            self.assertEqual(gm.status_code, 202)
+            mock_mix.assert_called_once()

@@ -33,4 +33,16 @@ urlpatterns = [
     path("songs/<uuid:song_id>/takes/<uuid:take_id>/accept/", views.TakeAcceptView.as_view(), name="take-accept"),
     path("songs/<uuid:song_id>/takes/<uuid:take_id>/reject/", views.TakeRejectView.as_view(), name="take-reject"),
     path("songs/<uuid:song_id>/versions/", views.SongVersionListView.as_view(), name="song-versions"),
+
+    path("auth/preferences/", views.UserPreferencesView.as_view(), name="user-preferences"),
+    path("notifications/", views.NotificationListView.as_view(), name="notifications-list"),
+    path("notifications/mark-read/", views.NotificationMarkReadView.as_view(), name="notifications-mark-read"),
+    path("songs/<uuid:song_id>/takes/<uuid:take_id>/under-review/", views.TakeUnderReviewView.as_view(), name="take-under-review"),
+    path("songs/<uuid:song_id>/takes/<uuid:take_id>/comments/", views.TakeCommentListCreateView.as_view(), name="take-comments"),
+    path("songs/<uuid:song_id>/takes/<uuid:take_id>/comments/<uuid:comment_id>/replies/", views.TakeCommentReplyCreateView.as_view(), name="take-comment-replies"),
+    path("songs/<uuid:song_id>/takes/<uuid:take_id>/comments/<uuid:comment_id>/resolve/", views.TakeCommentResolveView.as_view(), name="take-comment-resolve"),
+    path("songs/<uuid:song_id>/versions/<uuid:version_id>/restore/", views.SongVersionRestoreView.as_view(), name="song-version-restore"),
+    path("songs/<uuid:song_id>/guide-mix/", views.GuideMixListCreateView.as_view(), name="song-guide-mix"),
+    path("songs/<uuid:song_id>/takes/<uuid:take_id>/trim/", views.TakeTrimView.as_view(), name="take-trim"),
+    path("songs/<uuid:song_id>/takes/<uuid:take_id>/split/", views.TakeSplitView.as_view(), name="take-split"),
 ]

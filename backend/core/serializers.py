@@ -1,7 +1,10 @@
 import os
 from django.conf import settings
 from rest_framework import serializers
-from .models import Invitation, Part, Song, SongMembership, SongVersion, Take, User
+from .models import (
+    GuideMixRender, Invitation, Notification, Part, Song,
+    SongMembership, SongVersion, Take, TakeComment, TakeCommentReply, User,
+)
 
 ALLOWED_AUDIO_EXTENSIONS = {
     ".wav", ".wave", ".aif", ".aiff", ".flac",
@@ -12,7 +15,7 @@ ALLOWED_AUDIO_EXTENSIONS = {
 class UserSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
-        fields = ["id", "email", "full_name", "avatar_url"]
+        fields = ["id", "email", "full_name", "avatar_url", "email_notifications_enabled"]
 
 
 class DevLoginSerializer(serializers.Serializer):
@@ -114,6 +117,7 @@ class TakeUploadInitSerializer(serializers.Serializer):
     content_type = serializers.CharField(max_length=100, required=False, default="application/octet-stream")
     file_size_bytes = serializers.IntegerField(min_value=1)
     start_bar = serializers.IntegerField(min_value=1, default=1)
+    start_offset_ms = serializers.IntegerField(min_value=-5000, max_value=5000, required=False, default=0)
 
     def validate_filename(self, value):
         ext = os.path.splitext(value.strip())[1].lower()
@@ -160,6 +164,9 @@ class TakeSerializer(serializers.ModelSerializer):
             "author",
             "status",
             "start_bar",
+            "start_offset_ms",
+            "trim_start_ms",
+            "trim_end_ms",
             "duration_seconds",
             "file_size_bytes",
             "waveform_peaks",
@@ -195,3 +202,70 @@ class SongVersionSerializer(serializers.ModelSerializer):
             "part_takes",
             "created_at",
         ]
+
+
+class UserPreferencesSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = User
+        fields = ["email_notifications_enabled"]
+
+
+class TakeCommentReplySerializer(serializers.ModelSerializer):
+    author = UserSerializer(read_only=True)
+
+    class Meta:
+        model = TakeCommentReply
+        fields = ["id", "comment_id", "author", "body", "created_at"]
+
+
+class TakeCommentReplyCreateSerializer(serializers.Serializer):
+    body = serializers.CharField(max_length=1000, allow_blank=False)
+
+
+class TakeCommentSerializer(serializers.ModelSerializer):
+    author = UserSerializer(read_only=True)
+    resolved_by = UserSerializer(read_only=True)
+    replies = TakeCommentReplySerializer(many=True, read_only=True)
+
+    class Meta:
+        model = TakeComment
+        fields = [
+            "id", "song_id", "take_id", "author", "timestamp_ms", "body",
+            "is_resolved", "resolved_by", "resolved_at", "replies", "created_at",
+        ]
+
+
+class TakeCommentCreateSerializer(serializers.Serializer):
+    timestamp_ms = serializers.IntegerField(min_value=0, default=0)
+    body = serializers.CharField(max_length=1000, allow_blank=False)
+
+
+class NotificationSerializer(serializers.ModelSerializer):
+    actor = UserSerializer(read_only=True)
+    song_title = serializers.CharField(source="song.title", read_only=True, allow_null=True)
+
+    class Meta:
+        model = Notification
+        fields = [
+            "id", "kind", "title", "body", "song_id", "song_title",
+            "take_id", "actor", "is_read", "created_at",
+        ]
+
+
+class GuideMixRenderSerializer(serializers.ModelSerializer):
+    requested_by = UserSerializer(read_only=True)
+    audio_url = serializers.SerializerMethodField()
+
+    class Meta:
+        model = GuideMixRender
+        fields = [
+            "id", "song_id", "version_number", "status", "duration_seconds",
+            "file_size_bytes", "failure_reason", "audio_url", "requested_by",
+            "created_at", "completed_at",
+        ]
+
+    def get_audio_url(self, obj):
+        if obj.status != GuideMixRender.Status.READY or not obj.s3_key:
+            return None
+        from .storage import generate_presigned_download_url
+        return generate_presigned_download_url(obj.s3_key)

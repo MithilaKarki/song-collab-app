@@ -518,7 +518,7 @@ def _get_public_s3_client():
         aws_access_key_id=settings.AWS_ACCESS_KEY_ID,
         aws_secret_access_key=settings.AWS_SECRET_ACCESS_KEY,
         config=BotoConfig(signature_version="s3v4"),
-        region_name="us-east-1",
+        region_name=getattr(settings, "AWS_S3_REGION_NAME", "us-east-1"),
     )
 
 
@@ -599,6 +599,7 @@ class TakeUploadInitView(APIView):
             author=request.user,
             status=Take.Status.PROCESSING,
             start_bar=data["start_bar"],
+            start_offset_ms=data.get("start_offset_ms", 0),
             file_size_bytes=data["file_size_bytes"],
             raw_s3_key=raw_s3_key,
         )
@@ -697,6 +698,34 @@ class TakeDetailView(APIView):
             and take.author_id != request.user.id
         ):
             return Response({"detail": "Take not found."}, status=status.HTTP_404_NOT_FOUND)
+        return Response({"take": _serialize_take(take)})
+
+    def patch(self, request, song_id, take_id):
+        take = get_object_or_404(Take.objects.select_related("author", "part"), id=take_id, song_id=song_id)
+        if take.author_id != request.user.id:
+            return Response({"detail": "You can only adjust your own takes."}, status=status.HTTP_403_FORBIDDEN)
+        if take.status == Take.Status.ACCEPTED:
+            return Response({"detail": "Accepted takes cannot be modified."}, status=status.HTTP_400_BAD_REQUEST)
+        update_fields = ["updated_at"]
+        if "start_bar" in request.data:
+            try:
+                sb = int(request.data["start_bar"])
+                if sb < 1:
+                    raise ValueError()
+                take.start_bar = sb
+                update_fields.append("start_bar")
+            except (TypeError, ValueError):
+                return Response({"detail": "start_bar must be >= 1."}, status=status.HTTP_400_BAD_REQUEST)
+        if "start_offset_ms" in request.data:
+            try:
+                om = int(request.data["start_offset_ms"])
+                if om < -5000 or om > 5000 or om % 10 != 0:
+                    raise ValueError()
+                take.start_offset_ms = om
+                update_fields.append("start_offset_ms")
+            except (TypeError, ValueError):
+                return Response({"detail": "start_offset_ms must be a 10ms step between -5000 and 5000."}, status=status.HTTP_400_BAD_REQUEST)
+        take.save(update_fields=update_fields)
         return Response({"take": _serialize_take(take)})
 
     def delete(self, request, song_id, take_id):
@@ -840,7 +869,7 @@ class TakeRejectView(APIView):
             song_id=song_id,
         )
 
-        if take.status != Take.Status.PROPOSED:
+        if take.status not in (Take.Status.PROPOSED, Take.Status.UNDER_REVIEW):
             return Response(
                 {"detail": f"Only PROPOSED takes can be rejected (current: {take.status})."},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -872,3 +901,256 @@ class SongVersionListView(APIView):
                 "versions": SongVersionSerializer(versions, many=True).data,
             }
         )
+
+
+def _notify_user(recipient, actor, song, kind, title, body="", take=None):
+    from .models import Notification
+    from .tasks import send_notification_email_task
+    if not recipient or (actor and recipient.id == actor.id):
+        return
+    Notification.objects.create(
+        recipient=recipient, actor=actor, song=song, take=take,
+        kind=kind, title=title, body=body,
+    )
+    if getattr(recipient, "email_notifications_enabled", True) and recipient.email:
+        frontend_url = getattr(settings, "FRONTEND_URL", "http://localhost:5173").rstrip("/")
+        song_link = f"{frontend_url}/songs/{song.id}" if song else frontend_url
+        send_notification_email_task.delay(
+            recipient.email, f"[SongSync] {title}", f"{title}\n\n{body}\n\nOpen in SongSync: {song_link}",
+        )
+
+
+class TakeUnderReviewView(APIView):
+    permission_classes = [IsAuthenticated, IsSongOwner]
+
+    def post(self, request, song_id, take_id):
+        from .models import Notification
+        take = get_object_or_404(Take.objects.select_related("author", "part", "song"), id=take_id, song_id=song_id)
+        if take.status != Take.Status.PROPOSED:
+            return Response({"detail": f"Only PROPOSED takes can be marked under review (current: {take.status})."}, status=status.HTTP_400_BAD_REQUEST)
+        take.status = Take.Status.UNDER_REVIEW
+        take.save(update_fields=["status", "updated_at"])
+        actor_name = request.user.full_name or request.user.email
+        _notify_user(
+            recipient=take.author, actor=request.user, song=take.song, take=take,
+            kind=Notification.Kind.TAKE_UNDER_REVIEW,
+            title=f"{actor_name} started reviewing your {take.part.name} take",
+            body=f"Your take on '{take.song.title}' ({take.part.name}) is now Under Review.",
+        )
+        return Response({"take": _serialize_take(take)})
+
+
+class SongVersionRestoreView(APIView):
+    permission_classes = [IsAuthenticated, IsSongOwner]
+
+    def post(self, request, song_id, version_id):
+        from django.db import transaction
+        from django.db.models import Max
+        from .models import Notification, Song, SongMembership, SongVersion
+        from .serializers import SongVersionSerializer
+        song = get_object_or_404(Song, id=song_id)
+        target_version = get_object_or_404(SongVersion, id=version_id, song=song)
+        snapshot_map = target_version.part_takes or {}
+        with transaction.atomic():
+            Take.objects.filter(song=song, status=Take.Status.ACCEPTED).update(status=Take.Status.RECORDED)
+            restored_map = {}
+            for part_id_str, take_id_str in snapshot_map.items():
+                take = Take.objects.filter(id=take_id_str, song=song, part_id=part_id_str, part__deleted_at__isnull=True).first()
+                if take and take.status != Take.Status.PROCESSING_FAILED:
+                    take.status = Take.Status.ACCEPTED
+                    take.rejection_reason = ""
+                    take.save(update_fields=["status", "rejection_reason", "updated_at"])
+                    restored_map[part_id_str] = str(take.id)
+            last_num = SongVersion.objects.filter(song=song).aggregate(Max("version_number"))["version_number__max"] or 0
+            new_version = SongVersion.objects.create(
+                song=song, version_number=last_num + 1, created_by=request.user,
+                restored_from=target_version, part_takes=restored_map,
+            )
+        actor_name = request.user.full_name or request.user.email
+        for m in SongMembership.objects.filter(song=song).select_related("user"):
+            _notify_user(
+                recipient=m.user, actor=request.user, song=song,
+                kind=Notification.Kind.VERSION_RESTORED,
+                title=f"Restored v{target_version.version_number} on '{song.title}'",
+                body=f"{actor_name} restored snapshot v{target_version.version_number} as v{new_version.version_number}.",
+            )
+        return Response({"version": SongVersionSerializer(new_version).data, "current_version_number": new_version.version_number})
+
+
+class TakeCommentListCreateView(APIView):
+    permission_classes = [IsAuthenticated, IsSongMember]
+
+    def get(self, request, song_id, take_id):
+        from .models import TakeComment
+        from .serializers import TakeCommentSerializer
+        take = get_object_or_404(Take, id=take_id, song_id=song_id)
+        comments = TakeComment.objects.filter(take=take).select_related("author", "resolved_by").prefetch_related("replies__author")
+        return Response({"comments": TakeCommentSerializer(comments, many=True).data})
+
+    def post(self, request, song_id, take_id):
+        from .models import Notification, TakeComment
+        from .serializers import TakeCommentCreateSerializer, TakeCommentSerializer
+        take = get_object_or_404(Take.objects.select_related("author", "part", "song"), id=take_id, song_id=song_id)
+        serializer = TakeCommentCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        comment = TakeComment.objects.create(
+            song=take.song, take=take, author=request.user,
+            timestamp_ms=serializer.validated_data["timestamp_ms"],
+            body=serializer.validated_data["body"].strip(),
+        )
+        actor_name = request.user.full_name or request.user.email
+        _notify_user(
+            recipient=take.author, actor=request.user, song=take.song, take=take,
+            kind=Notification.Kind.COMMENT_ADDED,
+            title=f"{actor_name} commented at {comment.timestamp_ms / 1000.0:.1f}s on {take.part.name}",
+            body=comment.body,
+        )
+        return Response({"comment": TakeCommentSerializer(comment).data}, status=status.HTTP_201_CREATED)
+
+
+class TakeCommentReplyCreateView(APIView):
+    permission_classes = [IsAuthenticated, IsSongMember]
+
+    def post(self, request, song_id, take_id, comment_id):
+        from .models import Notification, TakeComment, TakeCommentReply
+        from .serializers import TakeCommentReplyCreateSerializer, TakeCommentReplySerializer
+        comment = get_object_or_404(TakeComment.objects.select_related("author", "take__author", "take__part", "song"), id=comment_id, take_id=take_id, song_id=song_id)
+        serializer = TakeCommentReplyCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        reply = TakeCommentReply.objects.create(comment=comment, author=request.user, body=serializer.validated_data["body"].strip())
+        actor_name = request.user.full_name or request.user.email
+        for recipient in {comment.author, comment.take.author}:
+            _notify_user(
+                recipient=recipient, actor=request.user, song=comment.song, take=comment.take,
+                kind=Notification.Kind.COMMENT_REPLY,
+                title=f"{actor_name} replied on {comment.take.part.name}",
+                body=reply.body,
+            )
+        return Response({"reply": TakeCommentReplySerializer(reply).data}, status=status.HTTP_201_CREATED)
+
+
+class TakeCommentResolveView(APIView):
+    permission_classes = [IsAuthenticated, IsSongMember]
+
+    def post(self, request, song_id, take_id, comment_id):
+        from django.utils import timezone
+        from .models import TakeComment
+        from .serializers import TakeCommentSerializer
+        comment = get_object_or_404(TakeComment.objects.select_related("author", "take__author", "song"), id=comment_id, take_id=take_id, song_id=song_id)
+        if request.user.id not in {comment.author_id, comment.take.author_id, comment.song.owner_id}:
+            return Response({"detail": "Not allowed to resolve this thread."}, status=status.HTTP_403_FORBIDDEN)
+        comment.is_resolved = not comment.is_resolved
+        comment.resolved_by = request.user if comment.is_resolved else None
+        comment.resolved_at = timezone.now() if comment.is_resolved else None
+        comment.save(update_fields=["is_resolved", "resolved_by", "resolved_at"])
+        return Response({"comment": TakeCommentSerializer(comment).data})
+
+
+class NotificationListView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from .models import Notification
+        from .serializers import NotificationSerializer
+        qs = Notification.objects.filter(recipient=request.user).select_related("actor", "song")
+        return Response({"unread_count": qs.filter(is_read=False).count(), "notifications": NotificationSerializer(qs[:40], many=True).data})
+
+
+class NotificationMarkReadView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        from .models import Notification
+        notif_id = request.data.get("notification_id")
+        qs = Notification.objects.filter(recipient=request.user, is_read=False)
+        if notif_id:
+            qs = qs.filter(id=notif_id)
+        updated = qs.update(is_read=True)
+        return Response({"marked_read": updated, "unread_count": Notification.objects.filter(recipient=request.user, is_read=False).count()})
+
+
+class UserPreferencesView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def patch(self, request):
+        from .serializers import UserPreferencesSerializer, UserSerializer
+        serializer = UserPreferencesSerializer(request.user, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response({"user": UserSerializer(request.user).data})
+
+
+class GuideMixListCreateView(APIView):
+    permission_classes = [IsAuthenticated, IsSongMember]
+
+    def get(self, request, song_id):
+        from .models import GuideMixRender
+        from .serializers import GuideMixRenderSerializer
+        latest = GuideMixRender.objects.filter(song_id=song_id).select_related("requested_by").first()
+        return Response({"guide_mix": GuideMixRenderSerializer(latest).data if latest else None})
+
+    def post(self, request, song_id):
+        from django.db.models import Max
+        from .models import GuideMixRender, Song, SongVersion
+        from .serializers import GuideMixRenderSerializer
+        from .tasks import render_guide_mix_task
+        song = get_object_or_404(Song, id=song_id)
+        in_flight = GuideMixRender.objects.filter(song=song, status=GuideMixRender.Status.PROCESSING).first()
+        if in_flight:
+            return Response({"guide_mix": GuideMixRenderSerializer(in_flight).data}, status=status.HTTP_202_ACCEPTED)
+        current_ver = SongVersion.objects.filter(song=song).aggregate(Max("version_number"))["version_number__max"] or 0
+        render = GuideMixRender.objects.create(song=song, requested_by=request.user, version_number=current_ver, status=GuideMixRender.Status.PROCESSING)
+        render_guide_mix_task.delay(str(render.id))
+        return Response({"guide_mix": GuideMixRenderSerializer(render).data}, status=status.HTTP_202_ACCEPTED)
+
+
+class TakeTrimView(APIView):
+    permission_classes = [IsAuthenticated, IsSongMember]
+
+    def patch(self, request, song_id, take_id):
+        take = get_object_or_404(Take, id=take_id, song_id=song_id)
+        if request.song_membership.role != SongMembership.Role.OWNER and take.author_id != request.user.id:
+            return Response({"detail": "Not permitted to edit this take."}, status=status.HTTP_403_FORBIDDEN)
+        max_ms = int(round((take.duration_seconds or 0) * 1000))
+        t_start = max(0, int(request.data.get("trim_start_ms", take.trim_start_ms or 0)))
+        raw_end = request.data.get("trim_end_ms", take.trim_end_ms)
+        t_end = int(raw_end) if raw_end is not None else None
+        if t_end is not None:
+            t_end = min(max_ms, t_end) if max_ms > 0 else t_end
+            if t_end <= t_start + 100:
+                return Response({"detail": "Trim end must be at least 100ms after trim start."}, status=status.HTTP_400_BAD_REQUEST)
+        take.trim_start_ms = t_start
+        take.trim_end_ms = t_end
+        if "start_bar" in request.data:
+            take.start_bar = max(1, int(request.data["start_bar"]))
+        if "start_offset_ms" in request.data:
+            take.start_offset_ms = int(request.data["start_offset_ms"])
+        take.save(update_fields=["trim_start_ms", "trim_end_ms", "start_bar", "start_offset_ms", "updated_at"])
+        return Response({"take": _serialize_take(take)})
+
+
+class TakeSplitView(APIView):
+    permission_classes = [IsAuthenticated, IsSongMember]
+
+    def post(self, request, song_id, take_id):
+        take = get_object_or_404(Take, id=take_id, song_id=song_id)
+        if request.song_membership.role != SongMembership.Role.OWNER and take.author_id != request.user.id:
+            return Response({"detail": "Not permitted to split this take."}, status=status.HTTP_403_FORBIDDEN)
+        max_ms = int(round((take.duration_seconds or 0) * 1000))
+        cur_start = int(take.trim_start_ms or 0)
+        cur_end = int(take.trim_end_ms) if take.trim_end_ms is not None else max_ms
+        split_ms = int(request.data.get("split_at_ms", 0))
+        if split_ms <= cur_start + 150 or split_ms >= cur_end - 150:
+            return Response({"detail": "Place the playhead inside the clip (at least 0.15s from edges) to split."}, status=status.HTTP_400_BAD_REQUEST)
+        second_offset_ms = int(take.start_offset_ms or 0) + (split_ms - cur_start)
+        second_take = Take.objects.create(
+            song=take.song, part=take.part, author=take.author, status=Take.Status.RECORDED,
+            start_bar=take.start_bar, start_offset_ms=second_offset_ms,
+            trim_start_ms=split_ms, trim_end_ms=take.trim_end_ms,
+            duration_seconds=take.duration_seconds, file_size_bytes=take.file_size_bytes,
+            raw_s3_key=take.raw_s3_key, processed_s3_key=take.processed_s3_key,
+            waveform_peaks=take.waveform_peaks, proposal_note=f"Split clip ({split_ms / 1000:.1f}s–{cur_end / 1000:.1f}s)",
+        )
+        take.trim_end_ms = split_ms
+        take.save(update_fields=["trim_end_ms", "updated_at"])
+        return Response({"first_take": _serialize_take(take), "second_take": _serialize_take(second_take)}, status=status.HTTP_201_CREATED)
