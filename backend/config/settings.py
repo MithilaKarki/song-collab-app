@@ -155,3 +155,8 @@ if "https://song-collab-app.vercel.app" not in CSRF_TRUSTED_ORIGINS:
     CSRF_TRUSTED_ORIGINS.append("https://song-collab-app.vercel.app")
 
 FRONTEND_URL = env("FRONTEND_URL", default=("http://localhost:5175" if DEBUG else "https://song-collab-app." + "vercel.app"))
+
+import sys
+if "test" in sys.argv or env.bool("USE_SQLITE", default=False):
+    CELERY_TASK_ALWAYS_EAGER = True
+    CELERY_TASK_STORE_EAGER_RESULT = False
