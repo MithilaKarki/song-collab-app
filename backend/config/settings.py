@@ -14,7 +14,7 @@ env = environ.Env(
 environ.Env.read_env(ROOT_DIR / ".env")
 
 SECRET_KEY = env("SECRET_KEY", default=env("DJANGO_SECRET_KEY", default="dev-secret-key"))
-DEBUG = env("DEBUG")
+DEBUG = env.bool("DEBUG", default=env.bool("DJANGO_DEBUG", default=False))
 ALLOWED_HOSTS = env.list("ALLOWED_HOSTS", default=["localhost", "127.0.0.1"])
 
 INSTALLED_APPS = [
@@ -65,7 +65,7 @@ WSGI_APPLICATION = "config.wsgi.application"
 
 # PostgreSQL Database (reads DATABASE_URL from .env)
 DATABASES = {
-    "default": env.db("DATABASE_URL"),
+    "default": env.db("DATABASE_URL", default="sqlite:///db.sqlite3"),
 }
 
 # Custom Passwordless User Model
