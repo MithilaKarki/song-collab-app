@@ -13,7 +13,7 @@ env = environ.Env(
 # Read the shared .env file from the root folder
 environ.Env.read_env(ROOT_DIR / ".env")
 
-SECRET_KEY = env("SECRET_KEY")
+SECRET_KEY = env("SECRET_KEY", default=env("DJANGO_SECRET_KEY", default="dev-secret-key"))
 DEBUG = env("DEBUG")
 ALLOWED_HOSTS = env.list("ALLOWED_HOSTS", default=["localhost", "127.0.0.1"])
 
