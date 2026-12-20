@@ -1242,3 +1242,172 @@ class TakeSplitView(APIView):
         take.trim_end_ms = split_ms
         take.save(update_fields=["trim_end_ms", "updated_at"])
         return Response({"first_take": _serialize_take(take), "second_take": _serialize_take(second_take)}, status=status.HTTP_201_CREATED)
+
+
+# === SPRINT 4 VIEWS ===
+from django.utils.text import slugify
+from .models import PartJoinRequest, SectionMarker, SongRelease
+from .serializers import OpenPartSerializer, PartJoinRequestSerializer, SectionMarkerSerializer, SongReleaseSerializer
+
+
+class SongSaveMixVersionView(APIView):
+    permission_classes = [IsAuthenticated, IsSongOwner]
+
+    def post(self, request, song_id):
+        song = get_object_or_404(Song, id=song_id)
+        part_mix = request.data.get("part_mix")
+        if not isinstance(part_mix, dict):
+            return Response({"detail": "part_mix must be a JSON object."}, status=status.HTTP_400_BAD_REQUEST)
+        latest = SongVersion.objects.filter(song=song).order_by("-version_number").first()
+        next_num = (latest.version_number if latest else 0) + 1
+        version = SongVersion.objects.create(
+            song=song,
+            version_number=next_num,
+            created_by=request.user,
+            part_takes=dict(latest.part_takes) if latest else {},
+            part_mix=part_mix,
+        )
+        return Response({"version": SongVersionSerializer(version).data}, status=status.HTTP_201_CREATED)
+
+
+class SectionMarkerListCreateView(APIView):
+    permission_classes = [IsAuthenticated, IsSongMember]
+
+    def get(self, request, song_id):
+        markers = SectionMarker.objects.filter(song_id=song_id)
+        return Response({"sections": SectionMarkerSerializer(markers, many=True).data})
+
+    def post(self, request, song_id):
+        if request.song_membership.role != SongMembership.Role.OWNER:
+            return Response({"detail": "Only the song owner can add section markers."}, status=status.HTTP_403_FORBIDDEN)
+        song = get_object_or_404(Song, id=song_id)
+        ser = SectionMarkerSerializer(data=request.data)
+        ser.is_valid(raise_exception=True)
+        start_bar = ser.validated_data.get("start_bar", 1)
+        end_bar = max(start_bar, ser.validated_data.get("end_bar", start_bar + 3))
+        marker = SectionMarker.objects.create(song=song, label=ser.validated_data["label"].strip(), start_bar=start_bar, end_bar=end_bar)
+        return Response({"section": SectionMarkerSerializer(marker).data}, status=status.HTTP_201_CREATED)
+
+
+class SectionMarkerDetailView(APIView):
+    permission_classes = [IsAuthenticated, IsSongOwner]
+
+    def patch(self, request, song_id, section_id):
+        marker = get_object_or_404(SectionMarker, id=section_id, song_id=song_id)
+        if "label" in request.data:
+            marker.label = str(request.data["label"]).strip() or marker.label
+        if "start_bar" in request.data:
+            marker.start_bar = max(1, int(request.data["start_bar"]))
+        if "end_bar" in request.data:
+            marker.end_bar = max(marker.start_bar, int(request.data["end_bar"]))
+        marker.save()
+        return Response({"section": SectionMarkerSerializer(marker).data})
+
+    def delete(self, request, song_id, section_id):
+        get_object_or_404(SectionMarker, id=section_id, song_id=song_id).delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class OpenPartsBoardView(APIView):
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        qs = Part.objects.select_related("song", "song__owner").filter(is_open=True, deleted_at__isnull=True)
+        instrument = request.query_params.get("instrument", "").strip()
+        if instrument:
+            qs = qs.filter(Q(name__icontains=instrument) | Q(brief__icontains=instrument))
+        return Response({"open_parts": OpenPartSerializer(qs, many=True).data})
+
+
+class PartJoinRequestCreateView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, part_id):
+        part = get_object_or_404(Part, id=part_id, is_open=True, deleted_at__isnull=True)
+        if SongMembership.objects.filter(song=part.song, user=request.user).exists():
+            return Response({"detail": "You are already a member of this song."}, status=status.HTTP_400_BAD_REQUEST)
+        if PartJoinRequest.objects.filter(part=part, applicant=request.user, status=PartJoinRequest.Status.PENDING).exists():
+            return Response({"detail": "You already have a pending request for this part."}, status=status.HTTP_400_BAD_REQUEST)
+        note = str(request.data.get("note", "")).strip()[:500]
+        req = PartJoinRequest.objects.create(part=part, applicant=request.user, note=note)
+        return Response({"request": PartJoinRequestSerializer(req).data}, status=status.HTTP_201_CREATED)
+
+
+class SongJoinRequestListView(APIView):
+    permission_classes = [IsAuthenticated, IsSongOwner]
+
+    def get(self, request, song_id):
+        qs = PartJoinRequest.objects.select_related("part", "applicant").filter(part__song_id=song_id)
+        return Response({"requests": PartJoinRequestSerializer(qs, many=True).data})
+
+
+class PartJoinRequestDecideView(APIView):
+    permission_classes = [IsAuthenticated, IsSongOwner]
+
+    @transaction.atomic
+    def post(self, request, song_id, request_id):
+        join_req = get_object_or_404(PartJoinRequest, id=request_id, part__song_id=song_id)
+        decision = str(request.data.get("decision", "")).upper()
+        if decision not in {"APPROVED", "DECLINED"}:
+            return Response({"detail": "Decision must be APPROVED or DECLINED."}, status=status.HTTP_400_BAD_REQUEST)
+        join_req.status = decision
+        join_req.decided_by = request.user
+        join_req.decided_at = timezone.now()
+        join_req.save(update_fields=["status", "decided_by", "decided_at"])
+        if decision == "APPROVED":
+            SongMembership.objects.get_or_create(song=join_req.part.song, user=join_req.applicant, defaults={"role": SongMembership.Role.COLLABORATOR})
+            if not join_req.part.assigned_to_id:
+                join_req.part.assigned_to = join_req.applicant
+                join_req.part.is_open = False
+                join_req.part.save(update_fields=["assigned_to", "is_open"])
+        return Response({"request": PartJoinRequestSerializer(join_req).data})
+
+
+class SongReleaseListCreateView(APIView):
+    permission_classes = [IsAuthenticated, IsSongMember]
+
+    def get(self, request, song_id):
+        qs = SongRelease.objects.select_related("version", "mixdown").filter(song_id=song_id)
+        return Response({"releases": SongReleaseSerializer(qs, many=True).data})
+
+    def post(self, request, song_id):
+        if request.song_membership.role != SongMembership.Role.OWNER:
+            return Response({"detail": "Only the song owner can publish a release."}, status=status.HTTP_403_FORBIDDEN)
+        song = get_object_or_404(Song, id=song_id)
+        mixdown = get_object_or_404(GuideMixRender, id=request.data.get("mixdown_id"), song=song, status=GuideMixRender.Status.READY)
+        version = SongVersion.objects.filter(song=song, version_number=mixdown.version_number).first() or SongVersion.objects.filter(song=song).first()
+        if not version:
+            return Response({"detail": "Save at least one song version before publishing."}, status=status.HTTP_400_BAD_REQUEST)
+        title = str(request.data.get("title") or song.title).strip()[:150]
+        credits = request.data.get("credits")
+        if not isinstance(credits, list):
+            credits = [{"name": (p.assigned_to.full_name or p.assigned_to.email) if p.assigned_to else (song.owner.full_name or song.owner.email), "part": p.name} for p in song.parts.filter(deleted_at__isnull=True)]
+        slug = f"{slugify(title) or 'songsync-release'}-v{version.version_number}-{uuid.uuid4().hex[:6]}"
+        release = SongRelease.objects.create(song=song, version=version, mixdown=mixdown, published_by=request.user, slug=slug, title=title, credits=credits, allow_download=bool(request.data.get("allow_download", False)))
+        return Response({"release": SongReleaseSerializer(release).data}, status=status.HTTP_201_CREATED)
+
+
+class SongReleaseDetailView(APIView):
+    permission_classes = [IsAuthenticated, IsSongOwner]
+
+    def patch(self, request, song_id, release_id):
+        release = get_object_or_404(SongRelease, id=release_id, song_id=song_id)
+        for field in ["title", "credits", "allow_download", "is_published"]:
+            if field in request.data:
+                setattr(release, field, request.data[field])
+        release.save()
+        return Response({"release": SongReleaseSerializer(release).data})
+
+    def delete(self, request, song_id, release_id):
+        get_object_or_404(SongRelease, id=release_id, song_id=song_id).delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class PublicReleaseDetailView(APIView):
+    permission_classes = [AllowAny]
+
+    def get(self, request, slug):
+        release = get_object_or_404(SongRelease.objects.select_related("song", "version", "mixdown"), slug=slug, is_published=True)
+        data = SongReleaseSerializer(release).data
+        data.update({"tempo": release.song.tempo, "time_signature": release.song.time_signature, "musical_key": release.song.musical_key, "download_allowed": bool(release.allow_download)})
+        return Response({"release": data})

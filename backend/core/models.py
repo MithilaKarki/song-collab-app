@@ -32,6 +32,7 @@ class User(AbstractBaseUser, PermissionsMixin):
     is_active = models.BooleanField(default=True)
     is_staff = models.BooleanField(default=False)
     email_notifications_enabled = models.BooleanField(default=True)
+    instruments = models.JSONField(default=list, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     objects = UserManager()
@@ -142,6 +143,7 @@ class Part(models.Model):
     name = models.CharField(max_length=100)
     position = models.PositiveSmallIntegerField(default=0)
     brief = models.TextField(blank=True, default='')
+    is_open = models.BooleanField(default=False, db_index=True)
     assigned_to = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -258,6 +260,7 @@ class SongVersion(models.Model):
     restored_from = models.ForeignKey('self', on_delete=models.SET_NULL, null=True, blank=True, related_name='restores')
     # Maps str(part.id) -> str(take.id) for every part filled at this snapshot
     part_takes = models.JSONField(default=dict)
+    part_mix = models.JSONField(default=dict, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -337,6 +340,7 @@ class GuideMixRender(models.Model):
     song = models.ForeignKey(Song, on_delete=models.CASCADE, related_name='guide_mixes')
     requested_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name='requested_guide_mixes')
     version_number = models.PositiveIntegerField(default=0)
+    output_format = models.CharField(max_length=10, default='mp3')
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.PROCESSING)
     s3_key = models.CharField(max_length=512, blank=True, default='')
     duration_seconds = models.FloatField(default=0.0)
@@ -347,3 +351,51 @@ class GuideMixRender(models.Model):
 
     class Meta:
         ordering = ['-created_at']
+
+
+class SectionMarker(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    song = models.ForeignKey(Song, on_delete=models.CASCADE, related_name="section_markers")
+    label = models.CharField(max_length=60)
+    start_bar = models.PositiveIntegerField(default=1)
+    end_bar = models.PositiveIntegerField(default=4)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["start_bar", "created_at"]
+
+
+class PartJoinRequest(models.Model):
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "Pending"
+        APPROVED = "APPROVED", "Approved"
+        DECLINED = "DECLINED", "Declined"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    part = models.ForeignKey(Part, on_delete=models.CASCADE, related_name="join_requests")
+    applicant = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="part_join_requests")
+    note = models.TextField(max_length=500, blank=True, default="")
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING)
+    decided_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="decided_join_requests")
+    created_at = models.DateTimeField(auto_now_add=True)
+    decided_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+
+class SongRelease(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    song = models.ForeignKey(Song, on_delete=models.CASCADE, related_name="releases")
+    version = models.ForeignKey(SongVersion, on_delete=models.PROTECT, related_name="releases")
+    mixdown = models.ForeignKey(GuideMixRender, on_delete=models.PROTECT, related_name="releases")
+    published_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="published_releases")
+    slug = models.SlugField(max_length=120, unique=True, db_index=True)
+    title = models.CharField(max_length=150)
+    credits = models.JSONField(default=list, blank=True)
+    allow_download = models.BooleanField(default=False)
+    is_published = models.BooleanField(default=True, db_index=True)
+    published_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-published_at"]

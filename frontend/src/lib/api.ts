@@ -62,3 +62,60 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
 
   return data as T;
 }
+
+
+// === SPRINT 4 API HELPERS ===
+export const sprint4Api = {
+  saveMixVersion: (songId: string, partMix: Record<string, { volume: number; muted: boolean }>) =>
+    apiFetch<{ version: any }>(`/songs/${songId}/versions/save-mix/`, {
+      method: 'POST',
+      body: JSON.stringify({ part_mix: partMix }),
+    }),
+  listSections: (songId: string) =>
+    apiFetch<{ sections: any[] }>(`/songs/${songId}/sections/`),
+  createSection: (songId: string, payload: { label: string; start_bar: number; end_bar: number }) =>
+    apiFetch<{ section: any }>(`/songs/${songId}/sections/`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteSection: (songId: string, sectionId: string) =>
+    apiFetch<void>(`/songs/${songId}/sections/${sectionId}/`, { method: 'DELETE' }),
+  updatePart: (songId: string, partId: string, payload: { name?: string; brief?: string; is_open?: boolean }) =>
+    apiFetch<any>(`/songs/${songId}/parts/${partId}/`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  listOpenParts: (instrument = '') =>
+    apiFetch<{ open_parts: any[] }>(`/open-parts/${instrument ? `?instrument=${encodeURIComponent(instrument)}` : ''}`),
+  applyToOpenPart: (partId: string, note: string) =>
+    apiFetch<{ request: any }>(`/open-parts/${partId}/apply/`, {
+      method: 'POST',
+      body: JSON.stringify({ note }),
+    }),
+  listJoinRequests: (songId: string) =>
+    apiFetch<{ requests: any[] }>(`/songs/${songId}/join-requests/`),
+  decideJoinRequest: (songId: string, requestId: string, decision: 'APPROVED' | 'DECLINED') =>
+    apiFetch<{ request: any }>(`/songs/${songId}/join-requests/${requestId}/decide/`, {
+      method: 'POST',
+      body: JSON.stringify({ decision }),
+    }),
+  updatePreferences: (payload: { email_notifications_enabled?: boolean; instruments?: string[] }) =>
+    apiFetch<any>('/auth/preferences/', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  listReleases: (songId: string) =>
+    apiFetch<{ releases: any[] }>(`/songs/${songId}/releases/`),
+  publishRelease: (songId: string, payload: { mixdown_id: string; title: string; credits: { name: string; part: string }[]; allow_download: boolean }) =>
+    apiFetch<{ release: any }>(`/songs/${songId}/releases/`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateRelease: (songId: string, releaseId: string, payload: { allow_download?: boolean; is_published?: boolean }) =>
+    apiFetch<{ release: any }>(`/songs/${songId}/releases/${releaseId}/`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  getPublicRelease: (slug: string) =>
+    apiFetch<{ release: any }>(`/releases/${slug}/`),
+};

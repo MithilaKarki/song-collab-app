@@ -178,3 +178,57 @@ export interface GuideMixRender {
   created_at: string;
   completed_at: string | null;
 }
+
+
+export interface SectionMarker {
+  id: string;
+  song_id: string;
+  label: string;
+  start_bar: number;
+  end_bar: number;
+  created_at: string;
+}
+
+export interface OpenPartListing {
+  id: string;
+  name: string;
+  brief: string;
+  song_id: string;
+  song_title: string;
+  tempo: number;
+  time_signature: string;
+  musical_key: string;
+  owner_name: string;
+  created_at: string;
+}
+
+export interface PartJoinRequestItem {
+  id: string;
+  part_id: string;
+  part_name: string;
+  applicant: { id: string; email: string; full_name: string; avatar_url?: string; instruments?: string[] };
+  note: string;
+  status: 'PENDING' | 'APPROVED' | 'DECLINED';
+  created_at: string;
+  decided_at: string | null;
+}
+
+export interface SongRelease {
+  id: string;
+  song_id: string;
+  version_id: string;
+  version_number: number;
+  mixdown_id: string;
+  slug: string;
+  title: string;
+  credits: { name: string; part: string }[];
+  allow_download: boolean;
+  is_published: boolean;
+  duration_seconds: number;
+  audio_url: string | null;
+  published_at: string;
+  tempo?: number;
+  time_signature?: string;
+  musical_key?: string;
+  download_allowed?: boolean;
+}

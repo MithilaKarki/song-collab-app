@@ -50,4 +50,16 @@ urlpatterns = [
     path("songs/<uuid:song_id>/guide-mix/", views.GuideMixListCreateView.as_view(), name="song-guide-mix"),
     path("songs/<uuid:song_id>/takes/<uuid:take_id>/trim/", views.TakeTrimView.as_view(), name="take-trim"),
     path("songs/<uuid:song_id>/takes/<uuid:take_id>/split/", views.TakeSplitView.as_view(), name="take-split"),
+
+    # Sprint 4: Saved Mixes, Section Markers, Open Parts Board, Releases
+    path("songs/<uuid:song_id>/versions/save-mix/", views.SongSaveMixVersionView.as_view(), name="song-save-mix"),
+    path("songs/<uuid:song_id>/sections/", views.SectionMarkerListCreateView.as_view(), name="song-sections"),
+    path("songs/<uuid:song_id>/sections/<uuid:section_id>/", views.SectionMarkerDetailView.as_view(), name="song-section-detail"),
+    path("open-parts/", views.OpenPartsBoardView.as_view(), name="open-parts-board"),
+    path("open-parts/<uuid:part_id>/apply/", views.PartJoinRequestCreateView.as_view(), name="open-part-apply"),
+    path("songs/<uuid:song_id>/join-requests/", views.SongJoinRequestListView.as_view(), name="song-join-requests"),
+    path("songs/<uuid:song_id>/join-requests/<uuid:request_id>/decide/", views.PartJoinRequestDecideView.as_view(), name="join-request-decide"),
+    path("songs/<uuid:song_id>/releases/", views.SongReleaseListCreateView.as_view(), name="song-releases"),
+    path("songs/<uuid:song_id>/releases/<uuid:release_id>/", views.SongReleaseDetailView.as_view(), name="song-release-detail"),
+    path("releases/<slug:slug>/", views.PublicReleaseDetailView.as_view(), name="public-release-detail"),
 ]

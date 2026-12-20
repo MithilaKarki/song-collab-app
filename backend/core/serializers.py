@@ -2,8 +2,8 @@ import os
 from django.conf import settings
 from rest_framework import serializers
 from .models import (
-    GuideMixRender, Invitation, Notification, Part, Song,
-    SongMembership, SongVersion, Take, TakeComment, TakeCommentReply, User,
+    GuideMixRender, Invitation, Notification, Part, PartJoinRequest, SectionMarker, Song,
+    SongMembership, SongRelease, SongVersion, Take, TakeComment, TakeCommentReply, User,
 )
 
 ALLOWED_AUDIO_EXTENSIONS = {
@@ -15,7 +15,7 @@ ALLOWED_AUDIO_EXTENSIONS = {
 class UserSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
-        fields = ["id", "email", "full_name", "avatar_url", "email_notifications_enabled"]
+        fields = ["id", "email", "full_name", "avatar_url", "email_notifications_enabled", "instruments"]
 
 
 class DevLoginSerializer(serializers.Serializer):
@@ -37,7 +37,7 @@ class PartSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Part
-        fields = ["id", "name", "brief", "position", "assigned_to", "assigned_to_id", "created_at"]
+        fields = ["id", "name", "brief", "is_open", "position", "assigned_to", "assigned_to_id", "created_at"]
         read_only_fields = ["id", "position", "created_at"]
 
     def validate_assigned_to_id(self, value):
@@ -200,6 +200,7 @@ class SongVersionSerializer(serializers.ModelSerializer):
             "created_by",
             "accepted_take_id",
             "part_takes",
+            "part_mix",
             "created_at",
         ]
 
@@ -207,7 +208,7 @@ class SongVersionSerializer(serializers.ModelSerializer):
 class UserPreferencesSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
-        fields = ["email_notifications_enabled"]
+        fields = ["email_notifications_enabled", "instruments"]
 
 
 class TakeCommentReplySerializer(serializers.ModelSerializer):
@@ -259,7 +260,7 @@ class GuideMixRenderSerializer(serializers.ModelSerializer):
     class Meta:
         model = GuideMixRender
         fields = [
-            "id", "song_id", "version_number", "status", "duration_seconds",
+            "id", "song_id", "version_number", "output_format", "status", "duration_seconds",
             "file_size_bytes", "failure_reason", "audio_url", "requested_by",
             "created_at", "completed_at",
         ]
@@ -269,3 +270,49 @@ class GuideMixRenderSerializer(serializers.ModelSerializer):
             return None
         from .storage import generate_presigned_download_url
         return generate_presigned_download_url(obj.s3_key)
+
+
+class SectionMarkerSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = SectionMarker
+        fields = ["id", "song_id", "label", "start_bar", "end_bar", "created_at"]
+        read_only_fields = ["id", "song_id", "created_at"]
+
+
+class OpenPartSerializer(serializers.ModelSerializer):
+    song_id = serializers.UUIDField(source="song.id", read_only=True)
+    song_title = serializers.CharField(source="song.title", read_only=True)
+    tempo = serializers.IntegerField(source="song.tempo", read_only=True)
+    time_signature = serializers.CharField(source="song.time_signature", read_only=True)
+    musical_key = serializers.CharField(source="song.musical_key", read_only=True)
+    owner_name = serializers.CharField(source="song.owner.full_name", read_only=True)
+
+    class Meta:
+        model = Part
+        fields = ["id", "name", "brief", "song_id", "song_title", "tempo", "time_signature", "musical_key", "owner_name", "created_at"]
+
+
+class PartJoinRequestSerializer(serializers.ModelSerializer):
+    applicant = UserSerializer(read_only=True)
+    part_name = serializers.CharField(source="part.name", read_only=True)
+    part_id = serializers.UUIDField(source="part.id", read_only=True)
+
+    class Meta:
+        model = PartJoinRequest
+        fields = ["id", "part_id", "part_name", "applicant", "note", "status", "created_at", "decided_at"]
+
+
+class SongReleaseSerializer(serializers.ModelSerializer):
+    version_number = serializers.IntegerField(source="version.version_number", read_only=True)
+    audio_url = serializers.SerializerMethodField()
+    duration_seconds = serializers.FloatField(source="mixdown.duration_seconds", read_only=True)
+
+    class Meta:
+        model = SongRelease
+        fields = ["id", "song_id", "version_id", "version_number", "mixdown_id", "slug", "title", "credits", "allow_download", "is_published", "duration_seconds", "audio_url", "published_at"]
+
+    def get_audio_url(self, obj):
+        if not obj.mixdown or obj.mixdown.status != GuideMixRender.Status.READY or not obj.mixdown.s3_key:
+            return None
+        from .storage import generate_presigned_download_url
+        return generate_presigned_download_url(obj.mixdown.s3_key)
