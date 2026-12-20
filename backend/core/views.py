@@ -1,3 +1,4 @@
+from core.models import GuideMixRender
 from django.conf import settings
 from django.contrib.auth import login, logout
 from django.db import transaction
