@@ -560,7 +560,7 @@ def _get_public_s3_client():
         endpoint_url=public_url,
         aws_access_key_id=settings.AWS_ACCESS_KEY_ID,
         aws_secret_access_key=settings.AWS_SECRET_ACCESS_KEY,
-        config=BotoConfig(signature_version="s3v4"),
+        config=BotoConfig(signature_version="s3v4", s3={"addressing_style": "path"}),
         region_name=getattr(settings, "AWS_S3_REGION_NAME", "us-east-1"),
     )
 
