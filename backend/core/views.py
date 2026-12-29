@@ -466,6 +466,19 @@ class InvitationRevokeView(APIView):
         return Response(InvitationSerializer(invite).data)
 
 
+class MemberRemoveView(APIView):
+    permission_classes = [IsAuthenticated, IsSongOwner]
+
+    def delete(self, request, song_id, membership_id):
+        song = request.song_membership.song
+        target = get_object_or_404(SongMembership, id=membership_id, song=song)
+        if target.role == SongMembership.Role.OWNER or target.user_id == request.user.id:
+            raise ValidationError({"detail": "The song owner cannot be removed."})
+        song.parts.filter(assigned_to=target.user).update(assigned_to=None)
+        target.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
 class InvitationInspectAcceptView(APIView):
     permission_classes = [IsAuthenticated]
 

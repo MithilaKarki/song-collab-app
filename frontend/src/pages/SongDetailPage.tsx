@@ -490,12 +490,31 @@ export function SongDetailPage() {
                       {m.user.email}
                     </div>
                   </div>
-                  <span
-                    className="text-xs font-medium px-2 py-0.5 rounded shrink-0"
-                    style={{ backgroundColor: 'var(--bg-subtle)' }}
-                  >
-                    {m.role}
-                  </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span
+                      className="text-xs font-medium px-2 py-0.5 rounded"
+                      style={{ backgroundColor: 'var(--bg-subtle)' }}
+                    >
+                      {m.role}
+                    </span>
+                    {isOwner && m.role !== 'OWNER' && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!window.confirm(`Remove ${m.user.full_name || m.user.email} from this song?`)) return;
+                          try {
+                            await apiFetch(`/songs/${song.id}/members/${m.id}/`, { method: 'DELETE' });
+                            await loadSong();
+                          } catch (err) {
+                            setActionError(err instanceof ApiError ? err.message : 'Could not remove member.');
+                          }
+                        }}
+                        className="text-xs font-medium px-2 py-0.5 rounded border border-red-200 text-red-600 hover:bg-red-50 cursor-pointer"
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>

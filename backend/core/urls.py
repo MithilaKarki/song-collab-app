@@ -14,6 +14,7 @@ urlpatterns = [
     path("songs/<uuid:song_id>/parts/<uuid:part_id>/", views.PartDetailView.as_view(), name="part-detail"),
     path("songs/<uuid:song_id>/invitations/", views.InvitationCreateView.as_view(), name="invite-create"),
     path("songs/<uuid:song_id>/invitations/<uuid:invite_id>/revoke/", views.InvitationRevokeView.as_view(), name="invite-revoke"),
+    path("songs/<uuid:song_id>/members/<uuid:membership_id>/", views.MemberRemoveView.as_view(), name="member-remove"),
     path("invitations/<uuid:token>/", views.InvitationInspectAcceptView.as_view(), name="invite-inspect-accept"),
 
     # Takes & Versions
