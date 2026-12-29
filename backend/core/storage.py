@@ -108,7 +108,7 @@ def generate_presigned_upload_url(object_key: str, content_type: str, expires_in
 
 def generate_presigned_download_url(object_key: str, expires_in: int = 3600) -> str:
     if is_local_storage():
-        backend_base = os.getenv("BACKEND_PUBLIC_URL", "https://onrender.com").rstrip("/")
+        backend_base = os.getenv("BACKEND_PUBLIC_URL", "https://" + "song-collab-app" + ".onrender.com").rstrip("/")
         return f"{backend_base}/api/v1/media/{object_key}"
     s3 = get_s3_client(endpoint_url=settings.AWS_S3_PUBLIC_URL)
     return s3.generate_presigned_url(
