@@ -39,35 +39,35 @@ def send_invitation_email_task(
         f"{invite_url}\n\n"
         f"Note: You must sign in with {recipient_email} to accept this invite."
     )
-    brevo_key = os.getenv("BREVO_API_KEY", "").strip()
-    sender_email = os.getenv("DEFAULT_FROM_EMAIL", "karkimithila220@gmail.com").strip()
-    if brevo_key:
+    webhook_url = os.getenv("GMAIL_WEBHOOK_URL", "").strip()
+    if webhook_url:
         import json, urllib.request
-        url = "https://" + "https://brevo.com" + "/v3/smtp/email"
         payload = json.dumps({
-            "sender": {"name": "SongSync", "email": sender_email},
-            "to": [{"email": recipient_email}],
+            "to": recipient_email,
             "subject": subject,
-            "textContent": body,
+            "body": body,
+            "html": (
+                f"<div style='font-family:sans-serif;max-width:520px;margin:auto;padding:24px;border:1px solid #e5e7eb;border-radius:10px;'>"
+                f"<h2 style='margin-top:0;color:#111827;'>You're invited to collaborate on SongSync</h2>"
+                f"<p style='color:#374151;line-height:1.5;'><strong>{inviter_name}</strong> invited you to join <strong>{song_title}</strong> as a <strong>{role}</strong>.</p>"
+                f"<p style='margin:24px 0;'><a href='{invite_url}' style='background:#d97706;color:#ffffff;padding:12px 20px;border-radius:6px;text-decoration:none;font-weight:600;display:inline-block;'>Accept Invitation &amp; Open Studio</a></p>"
+                f"<p style='font-size:12px;color:#6b7280;'>Or copy this link: <a href='{invite_url}'>{invite_url}</a><br/>Sign in with <strong>{recipient_email}</strong> to accept (valid for {expiry_days} days).</p>"
+                f"</div>"
+            ),
         }).encode("utf-8")
         req = urllib.request.Request(
-            url,
+            webhook_url,
             data=payload,
-            headers={
-                "api-key": brevo_key,
-                "Content-Type": "application/json",
-                "Accept": "application/json",
-                "User-Agent": "SongSync/1.0",
-            },
+            headers={"Content-Type": "application/json", "User-Agent": "SongSync/1.0"},
             method="POST",
         )
         try:
             with urllib.request.urlopen(req, timeout=15) as resp:
-                print(f"[Brevo Sent] {resp.status} -> {recipient_email}")
+                print(f"[Gmail Relay Sent] {resp.status} -> {recipient_email}")
             return
         except Exception as exc:
             err_body = exc.read().decode() if hasattr(exc, "read") else str(exc)
-            print(f"[Brevo Error] {exc} | {err_body}")
+            print(f"[Gmail Relay Error] {exc} | {err_body}")
 
     send_mail(
         subject=subject,
@@ -76,7 +76,6 @@ def send_invitation_email_task(
         recipient_list=[recipient_email],
         fail_silently=False,
     )
-
 
 WAVEFORM_TIERS = (256, 1024, 4096)  # samples per bucket at 48kHz (~5.3ms, ~21.3ms, ~85.3ms)
 
