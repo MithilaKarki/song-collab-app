@@ -49,9 +49,9 @@ def send_invitation_email_task(
             "text": body,
         }).encode("utf-8")
         req = urllib.request.Request(
-            "https://api." + "https://resend.com",
+            "https://api." + "https://https://resend.com/emails",
             data=payload,
-            headers={"Authorization": f"Bearer {resend_key}", "Content-Type": "application/json"},
+            headers={"Authorization": f"Bearer {resend_key}", "Content-Type": "application/json", "User-Agent": "SongSync/1.0"},
             method="POST",
         )
         try:
