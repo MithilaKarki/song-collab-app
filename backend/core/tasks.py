@@ -39,26 +39,35 @@ def send_invitation_email_task(
         f"{invite_url}\n\n"
         f"Note: You must sign in with {recipient_email} to accept this invite."
     )
-    resend_key = os.getenv("RESEND_API_KEY", "").strip()
-    if resend_key:
+    brevo_key = os.getenv("BREVO_API_KEY", "").strip()
+    sender_email = os.getenv("DEFAULT_FROM_EMAIL", "karkimithila220@gmail.com").strip()
+    if brevo_key:
         import json, urllib.request
+        url = "https://" + "https://brevo.com" + "/v3/smtp/email"
         payload = json.dumps({
-            "from": os.getenv("DEFAULT_FROM_EMAIL", "SongSync <onboarding@resend.dev>"),
-            "to": [recipient_email],
+            "sender": {"name": "SongSync", "email": sender_email},
+            "to": [{"email": recipient_email}],
             "subject": subject,
-            "text": body,
+            "textContent": body,
         }).encode("utf-8")
         req = urllib.request.Request(
-            "https://api." + "https://https://resend.com/emails",
+            url,
             data=payload,
-            headers={"Authorization": f"Bearer {resend_key}", "Content-Type": "application/json", "User-Agent": "SongSync/1.0"},
+            headers={
+                "api-key": brevo_key,
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "User-Agent": "SongSync/1.0",
+            },
             method="POST",
         )
         try:
-            urllib.request.urlopen(req, timeout=15)
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                print(f"[Brevo Sent] {resp.status} -> {recipient_email}")
             return
         except Exception as exc:
-            print(f"[Resend Error] {exc}")
+            err_body = exc.read().decode() if hasattr(exc, "read") else str(exc)
+            print(f"[Brevo Error] {exc} | {err_body}")
 
     send_mail(
         subject=subject,
