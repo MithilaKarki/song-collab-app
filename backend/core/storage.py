@@ -92,7 +92,8 @@ def delete_object_safe(object_key: str):
 
 def generate_presigned_upload_url(object_key: str, content_type: str, expires_in: int = 900) -> str:
     if is_local_storage():
-        return f"/api/v1/media/{object_key}"
+        backend_base = os.getenv("BACKEND_PUBLIC_URL", "https://onrender.com").rstrip("/")
+        return f"{backend_base}/api/v1/media/{object_key}"
     ensure_bucket_exists()
     s3 = get_s3_client(endpoint_url=settings.AWS_S3_PUBLIC_URL)
     return s3.generate_presigned_url(

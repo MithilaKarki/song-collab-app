@@ -133,8 +133,6 @@ def process_take_audio(take_id: str):
         )
         return
 
-    s3 = get_s3_client()
-    bucket = settings.AWS_STORAGE_BUCKET_NAME
     raw_key_to_delete = take.raw_s3_key
     max_take_seconds = settings.SONGSYNC_CONFIG.get(
         "MAX_TAKE_SECONDS", getattr(settings, "MAX_TAKE_SECONDS", 600)
