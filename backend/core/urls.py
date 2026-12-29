@@ -2,6 +2,7 @@ from django.urls import path
 from . import views
 
 urlpatterns = [
+    path("media/<path:object_key>", views.LocalMediaServeView.as_view(), name="local-media-serve"),
     path("config/", views.ConfigView.as_view(), name="config"),
     path("auth/dev-login/", views.DevLoginView.as_view(), name="dev-login"),
     path("auth/logout/", views.LogoutView.as_view(), name="logout"),

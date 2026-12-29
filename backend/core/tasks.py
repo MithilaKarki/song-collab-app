@@ -151,7 +151,7 @@ def process_take_audio(take_id: str):
             pcm_path = os.path.join(tmpdir, "peaks.pcm")
 
             # 1. Download original upload from MinIO/S3
-            s3.download_file(bucket, raw_key_to_delete, raw_path)
+            from .storage import download_object_to_file, upload_file_to_object, delete_object_safe; download_object_to_file(raw_key_to_delete, raw_path)
 
             # 2. Probe duration via ffprobe
             probe_cmd = [
@@ -233,12 +233,7 @@ def process_take_audio(take_id: str):
             processed_key = (
                 f"songs/{take.song_id}/parts/{take.part_id}/takes/{take.id}/processed.m4a"
             )
-            s3.upload_file(
-                out_m4a_path,
-                bucket,
-                processed_key,
-                ExtraArgs={"ContentType": "audio/mp4"},
-            )
+            upload_file_to_object(out_m4a_path, processed_key, content_type="audio/mp4")
 
             # 6. Persist database state BEFORE deleting the raw source file
             take.processed_s3_key = processed_key
@@ -260,7 +255,7 @@ def process_take_audio(take_id: str):
             # 7. Delete original upload per client storage rule
             if raw_key_to_delete and raw_key_to_delete != processed_key:
                 try:
-                    s3.delete_object(Bucket=bucket, Key=raw_key_to_delete)
+                    delete_object_safe(raw_key_to_delete)
                 except Exception:
                     logger.exception(
                         "Failed to delete raw S3 object %s for Take %s",

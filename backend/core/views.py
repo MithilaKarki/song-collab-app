@@ -566,25 +566,13 @@ def _get_public_s3_client():
 
 
 def _generate_presigned_get(s3_key: str, expires_in: int = 3600) -> str:
-    s3 = _get_public_s3_client()
-    return s3.generate_presigned_url(
-        "get_object",
-        Params={"Bucket": settings.AWS_STORAGE_BUCKET_NAME, "Key": s3_key},
-        ExpiresIn=expires_in,
-    )
+    from .storage import generate_presigned_download_url
+    return generate_presigned_download_url(s3_key, expires_in=expires_in)
 
 
 def _generate_presigned_put(s3_key: str, content_type: str, expires_in: int = 900) -> str:
-    s3 = _get_public_s3_client()
-    return s3.generate_presigned_url(
-        "put_object",
-        Params={
-            "Bucket": settings.AWS_STORAGE_BUCKET_NAME,
-            "Key": s3_key,
-            "ContentType": content_type,
-        },
-        ExpiresIn=expires_in,
-    )
+    from .storage import generate_presigned_upload_url
+    return generate_presigned_upload_url(s3_key, content_type, expires_in=expires_in)
 
 
 def _assert_can_record_on_part(membership: SongMembership, part: Part):
@@ -681,14 +669,15 @@ class TakeUploadProxyView(APIView):
         if not uploaded:
             return Response({"detail": "No audio file provided."}, status=status.HTTP_400_BAD_REQUEST)
 
-        from .storage import get_s3_client
-        s3 = get_s3_client()
-        s3.put_object(
-            Bucket=settings.AWS_STORAGE_BUCKET_NAME,
-            Key=take.raw_s3_key,
-            Body=uploaded.read(),
-            ContentType=uploaded.content_type or "application/octet-stream",
-        )
+        from .storage import put_object_bytes
+        try:
+            put_object_bytes(
+                object_key=take.raw_s3_key,
+                data=uploaded.read(),
+                content_type=uploaded.content_type or "application/octet-stream",
+            )
+        except Exception as exc:
+            return Response({"detail": f"Audio storage upload failed: {exc}"}, status=status.HTTP_502_BAD_GATEWAY)
         return Response({"status": "uploaded"}, status=status.HTTP_200_OK)
 
 
@@ -1425,3 +1414,15 @@ class PublicReleaseDetailView(APIView):
         data = SongReleaseSerializer(release).data
         data.update({"tempo": release.song.tempo, "time_signature": release.song.time_signature, "musical_key": release.song.musical_key, "download_allowed": bool(release.allow_download)})
         return Response({"release": data})
+
+
+class LocalMediaServeView(APIView):
+    permission_classes = [AllowAny]
+
+    def get(self, request, object_key):
+        from django.http import FileResponse, Http404
+        from .storage import LOCAL_MEDIA_DIR
+        safe_path = os.path.normpath(os.path.join(LOCAL_MEDIA_DIR, object_key))
+        if not safe_path.startswith(os.path.abspath(LOCAL_MEDIA_DIR)) or not os.path.isfile(safe_path):
+            raise Http404("Audio file not found.")
+        return FileResponse(open(safe_path, "rb"))
