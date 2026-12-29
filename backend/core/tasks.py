@@ -39,12 +39,33 @@ def send_invitation_email_task(
         f"{invite_url}\n\n"
         f"Note: You must sign in with {recipient_email} to accept this invite."
     )
+    resend_key = os.getenv("RESEND_API_KEY", "").strip()
+    if resend_key:
+        import json, urllib.request
+        payload = json.dumps({
+            "from": os.getenv("DEFAULT_FROM_EMAIL", "SongSync <onboarding@resend.dev>"),
+            "to": [recipient_email],
+            "subject": subject,
+            "text": body,
+        }).encode("utf-8")
+        req = urllib.request.Request(
+            "https://api." + "https://resend.com",
+            data=payload,
+            headers={"Authorization": f"Bearer {resend_key}", "Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            urllib.request.urlopen(req, timeout=15)
+            return
+        except Exception as exc:
+            print(f"[Resend Error] {exc}")
+
     send_mail(
         subject=subject,
         message=body,
         from_email=settings.DEFAULT_FROM_EMAIL,
         recipient_list=[recipient_email],
-        fail_silently=True,
+        fail_silently=False,
     )
 
 
