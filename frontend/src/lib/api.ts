@@ -29,6 +29,11 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
   };
 
   if (['POST', 'PATCH', 'PUT', 'DELETE'].includes(method)) {
+    if (!memoryCsrfToken && path !== '/config/') {
+      const cfgRes = await fetch(`${API_BASE}/config/`, { credentials: 'include' });
+      const cfgData = await cfgRes.json().catch(() => ({}));
+      if (cfgData?.csrf_token) memoryCsrfToken = cfgData.csrf_token;
+    }
     const csrfToken = memoryCsrfToken || getCookie('csrftoken');
     if (csrfToken) {
       headers['X-CSRFToken'] = csrfToken;
@@ -48,6 +53,15 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
   const data = await response.json().catch(() => ({}));
   if (data && typeof data === 'object' && 'csrf_token' in data && typeof data.csrf_token === 'string') {
     memoryCsrfToken = data.csrf_token;
+  }
+
+  if (response.status === 403 && ['POST', 'PATCH', 'PUT', 'DELETE'].includes(method) && !(options as any)._retried) {
+    const cfgRes = await fetch(`${API_BASE}/config/`, { credentials: 'include' });
+    const cfgData = await cfgRes.json().catch(() => ({}));
+    if (cfgData?.csrf_token) {
+      memoryCsrfToken = cfgData.csrf_token;
+      return apiFetch<T>(path, { ...options, _retried: true } as any);
+    }
   }
 
   if (!response.ok) {
