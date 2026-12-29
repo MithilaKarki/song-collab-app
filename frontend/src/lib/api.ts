@@ -69,7 +69,7 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
     throw new ApiError(
       response.status,
       err?.code || 'ERROR',
-      err?.message || 'Something went wrong.',
+      err?.message || data?.detail || `HTTP ${response.status} error`,
       err?.fields || {}
     );
   }
