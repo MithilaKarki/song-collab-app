@@ -705,7 +705,15 @@ class TakeUploadCompleteView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        process_take_audio.delay(str(take.id))
+        try:
+            broker = getattr(settings, "CELERY_BROKER_URL", "") or ""
+            if "localhost" in broker or "127.0.0.1" in broker or not broker:
+                process_take_audio(str(take.id))
+            else:
+                process_take_audio.delay(str(take.id))
+        except Exception:
+            process_take_audio(str(take.id))
+        take.refresh_from_db()
         return Response({"take": _serialize_take(take)}, status=status.HTTP_202_ACCEPTED)
 
 
